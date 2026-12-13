@@ -209,6 +209,16 @@ def test_whatever_the_story_the_finished_message_fits_in_one():
     assert len(madlibs.render(t, ["w" * madlibs.MAX_WORD] * 12)) < 4096
 
 
+def test_a_story_that_would_grow_past_one_message_when_escaped_is_not_played():
+    """1,300 ampersands are 1,300 characters as written and 6,500 once escaped."""
+    story = "&" * 1300 + " ".join(f"{{{i % 4 + 1}}}" for i in range(madlibs.MAX_USES))
+    assert len(story) <= madlibs.MAX_STORY
+    assert madlibs.clean_template("T", list("abcd"), story) is None
+    ok = "&" * 300 + " {1} {2} {3} {4}"
+    t = madlibs.clean_template("T", list("abcd"), ok)
+    assert t is not None and len(madlibs.render(t, ["w" * madlibs.MAX_WORD] * 4)) < 4096
+
+
 def test_the_rendering_escapes_and_bolds_and_the_plain_one_does_neither():
     t = madlibs.clean_template("Q&A <1>", list("abcd"), "x < {1} & {2} > {3} {4}")
     body = madlibs.render(t, ["one", "two", "three", "four"])
@@ -666,6 +676,32 @@ async def test_a_bad_word_is_asked_again_and_not_counted():
 
 
 @pytest.mark.asyncio
+async def test_a_reply_to_the_try_again_message_is_the_answer_to_that_question():
+    rt, room = _mad_rt(), Room()
+    await _begin(rt, room)
+    bad = room.say("@x", to=room.last_id)
+    await madlibs.handle(rt, bad, "@x")
+    nudge = room.last_id
+    reply = room.say("lumpy", to=nudge)
+    assert madlibs.wants(reply)
+    await madlibs.handle(rt, reply, "lumpy")
+    assert madlibs._GAMES[42].words == ["lumpy"] and "Word 2 of 6" in room.last_text
+
+
+@pytest.mark.asyncio
+async def test_once_a_word_is_taken_the_try_again_message_is_an_old_question():
+    rt, room = _mad_rt(), Room()
+    await _begin(rt, room)
+    await madlibs.handle(rt, room.say("@x", to=room.last_id), "@x")
+    nudge = room.last_id
+    await _answer(rt, room, "lumpy")
+    late = room.say("spoon", to=nudge)
+    assert madlibs.wants(late)                       # still his: nobody else may have it
+    assert await madlibs.handle(rt, late, "spoon") is None
+    assert madlibs._GAMES[42].words == ["lumpy"]
+
+
+@pytest.mark.asyncio
 async def test_the_nagging_stops_after_a_few_tries_and_starts_over_after_a_good_word():
     rt, room = _mad_rt(), Room()
     await _begin(rt, room)
@@ -763,6 +799,14 @@ async def test_a_bot_admin_can_cancel_any_game():
     rt, room = _mad_rt(admin_ids=frozenset({99})), Room()
     await _begin(rt, room, user_id=7)
     assert await _answer(rt, room, "cancel", user_id=99) == madlibs.STOPPED
+
+
+@pytest.mark.asyncio
+async def test_a_long_run_of_punctuation_after_stop_is_not_a_cancel():
+    rt, room = _mad_rt(), Room()
+    await _begin(rt, room, user_id=7)
+    await _answer(rt, room, "stop" + "!" * 100, user_id=7)
+    assert 42 in madlibs._GAMES
 
 
 @pytest.mark.asyncio
@@ -1022,6 +1066,20 @@ async def test_two_members_talking_to_each_other_start_nothing(monkeypatch):
     await _chat_handler(rt)(room.say("let's play mad libs"))
     assert not madlibs._GAMES and not room.sent
     rt.openai.cheap_completion.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_chat_that_answers_at_random_still_needs_him_to_be_spoken_to(monkeypatch):
+    """Under "ambient" he may well answer a message nobody addressed to him; that
+    is no reason to start a game because two members said "let's play"."""
+    rt, room = _chat_rt(monkeypatch, policy="ambient"), Room()
+    cfg = rt.chats.get_config.return_value
+    cfg.ambient_probability = 1.0
+    await _chat_handler(rt)(room.say("let's play mad libs"))
+    assert not madlibs._GAMES
+    rt.openai.cheap_completion.assert_not_awaited()
+    await _chat_handler(rt)(room.say("dale let's play mad libs"))
+    assert 42 in madlibs._GAMES
 
 
 @pytest.mark.asyncio
