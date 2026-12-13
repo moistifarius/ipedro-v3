@@ -57,6 +57,7 @@ class Room:
         self.chat_id, self.chat_type = chat_id, chat_type
         self.next_id = 1000
         self.sent: list[tuple[int, str, dict]] = []
+        self.deletes: dict[int, AsyncMock] = {}
 
     def say(self, text, *, to=None, user_id=7, slow=False):
         quoted = None if to is None else SimpleNamespace(
@@ -69,9 +70,12 @@ class Room:
                 await asyncio.sleep(0)
             self.next_id += 1
             self.sent.append((self.next_id, body, kwargs))
-            return SimpleNamespace(message_id=self.next_id)
+            gone = AsyncMock()
+            self.deletes[self.next_id] = gone
+            return SimpleNamespace(message_id=self.next_id, delete=gone)
 
-        msg.reply = AsyncMock(side_effect=reply)
+        msg.reply = AsyncMock(side_effect=reply)      # what the rate limiter uses
+        msg.answer = AsyncMock(side_effect=reply)     # what the game uses
         return msg
 
     @property
@@ -168,28 +172,28 @@ def test_junk_in_the_blank_list_is_not_a_crash():
     t = madlibs.clean_template(
         "T", ["a", 2, None, ["x"], "b", {"k": 1}], "{1} {5} {1}")
     assert t is None                                    # too few usable blanks
-    t = madlibs.clean_template("T", ["a", "b", "c", "d", 9, None], "{1}{2}{3}{4}")
+    t = madlibs.clean_template("T", ["a", "b", "c", "d", 9, None], "{1} {2} {3} {4}")
     assert t is not None and t.blanks == ("a", "b", "c", "d")
-    assert madlibs.clean_template("T", ["a", "b", "c", 4], "{1}{2}{3}{4}") is None
+    assert madlibs.clean_template("T", ["a", "b", "c", 4], "{1} {2} {3} {4}") is None
 
 
 def test_the_title_is_one_bounded_line_with_a_fallback():
     long = "x" * 500
-    assert len(madlibs.clean_template(long, list("abcd"), "{1}{2}{3}{4}").title) <= madlibs.MAX_TITLE
-    assert madlibs.clean_template(None, list("abcd"), "{1}{2}{3}{4}").title == "Mad Libs"
-    assert madlibs.clean_template(" \n ", list("abcd"), "{1}{2}{3}{4}").title == "Mad Libs"
-    assert "\n" not in madlibs.clean_template("a\nb", list("abcd"), "{1}{2}{3}{4}").title
+    assert len(madlibs.clean_template(long, list("abcd"), "{1} {2} {3} {4}").title) <= madlibs.MAX_TITLE
+    assert madlibs.clean_template(None, list("abcd"), "{1} {2} {3} {4}").title == "Mad Libs"
+    assert madlibs.clean_template(" \n ", list("abcd"), "{1} {2} {3} {4}").title == "Mad Libs"
+    assert "\n" not in madlibs.clean_template("a\nb", list("abcd"), "{1} {2} {3} {4}").title
 
 
 def test_hidden_and_direction_characters_are_taken_out_of_the_story():
     rlo, zwsp = chr(0x202E), chr(0x200B)
     t = madlibs.clean_template(
         f"Ti{rlo}tle", [f"a{zwsp}dj", "b", "c", "d"],
-        f"A {{1}}{rlo} B {{2}}{zwsp} C {{3}} D {{4}}\x00  E",
+        f"A {{1}}{rlo} B {{2}}{zwsp} C {{3}} D {{4}}\x00\u2028 E",
     )
     assert t is not None
     blob = t.title + "".join(t.blanks) + "".join(t.parts)
-    assert rlo not in blob and zwsp not in blob and "\x00" not in blob and " " not in blob
+    assert rlo not in blob and zwsp not in blob and "\x00" not in blob and "\u2028" not in blob
     assert t.blanks[0] == "adj"
 
 
@@ -287,12 +291,20 @@ def test_the_prompt_asks_for_the_shape_the_parser_reads():
     ("🍕", "🍕"),
     ("Señor Ñandú", "Señor Ñandú"),
     ("[voice transcript] purple monkey", "purple monkey"),
-    ("<b>bold</b>", "bbold/b"),
+    ("Mr. Smith", "Mr. Smith"),
+    ("3.5", "3.5"),
+    ("U.S.A.", "U.S.A."),
+    ("J.R.R. Tolkien", "J.R.R. Tolkien"),
+    ("10.5 kg", "10.5 kg"),
+    ("e.g.", "e.g."),
+    ("and/or", "and/or"),
+    ("pirate \U0001F3F4\u200d\u2620\ufe0f flag", "pirate \U0001F3F4\u200d\u2620\ufe0f flag"),
+    ("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"),
     ("fish & chips", "fish and chips"),
     ("R&B", "R and B"),
     ("x" * madlibs.MAX_WORD, "x" * madlibs.MAX_WORD),
-    ("zero​width", "zerowidth"),
-    ("rtl‮word", "rtlword"),
+    ("zero\u200bwidth", "zerowidth"),
+    ("rtl\u202eword", "rtlword"),
     ("what?!", "what?!"),
 ])
 def test_a_word_is_one_clean_line(text, word):
@@ -303,14 +315,19 @@ def test_a_word_is_one_clean_line(text, word):
     None, "", "   ", "\n\n", "x" * (madlibs.MAX_WORD + 1), "x" * 100_000,
     "/start", "/madlibs stop", "@someone", "hey @someone", "http://example.com/x",
     "https://t.me/x", "www.thing.example", "example.com", "t.me/foo",
-    "telegram.me/x", "!!!", "...", "-", "​", "<>&",
+    "telegram.me/x", "!!!", "...", "-", "\u200b", "<>&",
+    "<b>bold</b>", "x > y", "<3", "a<b",
+    "youtu.be/dQw4w9WgXcQ", "telegram.dog/joinchat/AAAA", "paypal-login.top",
+    "evil.shop/x", "example.fr", "a.to/b", "free-robux.us", "tg://resolve?domain=x",
+    "mailto:a", "x /start", "evil.\u200dcom", "evil\u200c.com", "\u3164", "\u2800",
+    "\u115f\u1160", "\u180e", "ev@il",
 ])
 def test_what_is_not_a_word_is_refused(text):
     assert madlibs.clean_word(text) is None
 
 
 def test_a_hostile_word_is_a_blink_not_a_stall():
-    nasty = ["a" * 100_000, "." * 100_000, "​" * 100_000, "a." * 50_000,
+    nasty = ["a" * 100_000, "." * 100_000, "\u200b" * 100_000, "a." * 50_000,
              "@" * 100_000, ("x" * 39 + ".") * 5000]
     t0 = time.perf_counter()
     for text in nasty:
@@ -458,23 +475,25 @@ async def test_a_private_chat_is_prompted_with_a_reply_box_and_told_to_just_type
 async def test_a_game_that_could_not_be_announced_is_not_kept():
     rt, room = _mad_rt(), Room()
     msg = room.say("/madlibs")
-    msg.reply = AsyncMock(side_effect=RuntimeError("chat not found"))
-    assert await madlibs.start(rt, msg, "") == madlibs.NO_REPLY_SENT
+    msg.answer = AsyncMock(side_effect=RuntimeError("chat not found"))
+    assert await madlibs.start(rt, msg, "") is None         # nothing was said, nothing to record
     assert not madlibs._GAMES and not madlibs._STARTING
+    assert not ratelimit.LIMITER._hits.get(("madlibs", "user", 7))   # and it cost no slot
+    assert not ratelimit.LIMITER._hits.get(("madlibs", "chat", 42))
 
 
 @pytest.mark.asyncio
 async def test_if_telegram_refuses_the_markup_the_plain_text_goes_out():
     rt, room = _mad_rt(), Room()
     msg = room.say("/madlibs")
-    real = msg.reply.side_effect
+    real = msg.answer.side_effect
 
     async def picky(body, **kwargs):
         if kwargs.get("parse_mode") == "HTML":
             raise RuntimeError("can't parse entities")
         return await real(body, **kwargs)
 
-    msg.reply = AsyncMock(side_effect=picky)
+    msg.answer = AsyncMock(side_effect=picky)
     assert await madlibs.start(rt, msg, "")
     assert "<b>" not in room.last_text and "Word 1 of 6: adjective" in room.last_text
     assert madlibs._GAMES[42].prompt_id == room.last_id
@@ -485,11 +504,14 @@ async def test_a_second_ask_while_one_is_going_does_not_cost_anything():
     rt, room = _mad_rt(), Room()
     await _begin(rt, room)
     await _answer(rt, room, "lumpy")
-    again = room.say("/madlibs")
-    out = await madlibs.start(rt, again, "")
-    assert "already going" in out and "word 2 of 6" in out
+    old_question = room.last_id
+    out = await madlibs.start(rt, room.say("/madlibs"), "")
+    assert out is None                                             # nothing for the history
+    assert "A game's already going. Word 2 of 6" in room.last_text   # it asks again
     rt.openai.cheap_completion.assert_awaited_once()               # no second story
     assert len(madlibs._GAMES) == 1
+    game = madlibs._GAMES[42]
+    assert game.prompt_id == room.last_id and old_question in game.nudge_ids
     assert ratelimit.LIMITER._hits.get(("madlibs", "user", 7)) is not None
     assert len(ratelimit.LIMITER._hits[("madlibs", "user", 7)]) == 1
 
@@ -566,8 +588,8 @@ async def test_each_question_is_a_reply_to_the_answer_that_prompted_it():
     await _begin(rt, room)
     msg = room.say("lumpy", to=room.last_id)
     await madlibs.handle(rt, msg, "lumpy")
-    msg.reply.assert_awaited_once()
-    assert msg.reply.await_args.kwargs["disable_notification"] is True
+    msg.answer.assert_awaited_once()
+    assert msg.answer.await_args.kwargs["disable_notification"] is True
 
 
 @pytest.mark.asyncio
@@ -604,7 +626,7 @@ async def test_a_late_answer_to_an_old_question_is_ignored_without_a_word():
     late = room.say("spoon", to=first)
     assert await madlibs.handle(rt, late, "spoon") is None
     assert madlibs._GAMES[42].words == ["lumpy"] and len(room.sent) == sent
-    late.reply.assert_not_awaited()
+    late.answer.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -668,7 +690,7 @@ async def test_a_bad_word_is_asked_again_and_not_counted():
     for bad in ("@someone", "x" * 80, "!!!", "http://a.example/b"):
         msg = room.say(bad, to=madlibs._GAMES[42].prompt_id)
         assert await madlibs.handle(rt, msg, bad) is None
-        assert msg.reply.await_args.args[0] == madlibs.BAD_WORD
+        assert msg.answer.await_args.args[0] == madlibs.BAD_WORD
     assert madlibs._GAMES[42].words == []
     assert madlibs._GAMES[42].prompt_id == room.sent[0][0]            # same question stands
     await _answer(rt, room, "lumpy")
@@ -710,23 +732,26 @@ async def test_the_nagging_stops_after_a_few_tries_and_starts_over_after_a_good_
     for _ in range(madlibs._NUDGES_MAX + 4):
         msg = room.say("@x", to=asked)
         await madlibs.handle(rt, msg, "@x")
-        told += msg.reply.await_count
+        told += msg.answer.await_count
     assert told == madlibs._NUDGES_MAX
     await _answer(rt, room, "lumpy")
     msg = room.say("@x", to=room.last_id)
     await madlibs.handle(rt, msg, "@x")
-    assert msg.reply.await_count == 1
+    assert msg.answer.await_count == 1
 
 
 @pytest.mark.asyncio
 async def test_players_words_cannot_change_how_the_story_goes_out():
     rt, room = _mad_rt(), Room()
     await _begin(rt, room)
-    done = await _play(rt, room, ["<b>x</b>", "y</b><i>z", "a & b", "&lt;", "ok", "9"])
+    for markup in ("<b>x</b>", "y</b><i>z", "<script>", "a > b"):      # none is taken
+        await madlibs.handle(rt, room.say(markup, to=room.last_id), markup)
+    assert madlibs._GAMES[42].words == []
+    done = await _play(rt, room, ["bold", "a & b", "&lt;", "ok", "9", "q"])
     final = room.last_text
-    assert "<i>" not in final and "&lt;i&gt;" not in final
-    assert final.count("<b>") == final.count("</b>")
-    assert "@" not in done
+    assert "<i>" not in final and "<script>" not in final
+    assert final.count("<b>") == 7 and final.count("</b>") == 7        # the title, six words
+    assert "a and b" in done and "@" not in done
 
 
 @pytest.mark.asyncio
@@ -742,7 +767,7 @@ async def test_a_game_with_no_way_to_ask_the_next_word_is_dropped_not_stuck():
     rt, room = _mad_rt(), Room()
     await _begin(rt, room)
     msg = room.say("lumpy", to=room.last_id)
-    msg.reply = AsyncMock(side_effect=RuntimeError("blocked"))
+    msg.answer = AsyncMock(side_effect=RuntimeError("blocked"))
     assert await madlibs.handle(rt, msg, "lumpy") is None
     assert 42 not in madlibs._GAMES
     assert await madlibs.start(rt, room.say("/madlibs"), "")          # a new one can start
@@ -754,14 +779,14 @@ async def test_markup_trouble_on_the_final_story_falls_back_to_plain():
     await _begin(rt, room)
     await _play(rt, room, WORDS[:-1])
     msg = room.say(WORDS[-1], to=room.last_id)
-    real = msg.reply.side_effect
+    real = msg.answer.side_effect
 
     async def picky(body, **kwargs):
         if kwargs.get("parse_mode") == "HTML":
             raise RuntimeError("can't parse")
         return await real(body, **kwargs)
 
-    msg.reply = AsyncMock(side_effect=picky)
+    msg.answer = AsyncMock(side_effect=picky)
     done = await madlibs.handle(rt, msg, WORDS[-1])
     assert room.last_text == done and "<b>" not in done
 
@@ -775,7 +800,8 @@ async def test_the_starter_can_cancel_by_saying_so():
     msg = room.say("never mind", to=room.last_id, user_id=7)
     assert await madlibs.handle(rt, msg, "never mind") == madlibs.STOPPED
     assert 42 not in madlibs._GAMES
-    msg.reply.assert_awaited_once_with(madlibs.STOPPED, disable_notification=True)
+    msg.answer.assert_awaited_once()
+    assert msg.answer.await_args.args[0] == madlibs.STOPPED
 
 
 @pytest.mark.asyncio
@@ -1127,3 +1153,297 @@ async def test_a_muted_member_s_words_are_not_taken(monkeypatch):
     monkeypatch.setattr(chat, "has_flag", AsyncMock(return_value=True))
     await _chat_handler(rt)(room.say("lumpy", to=room.last_id))
     assert madlibs._GAMES[42].words == []
+
+
+# ── what the review found ────────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_every_send_posts_even_if_the_message_it_answers_is_gone():
+    """A cleanup bot, or the player, may delete the message first; a reply to
+    a message that is gone is refused unless it says it may go out anyway, and
+    a game that died of that would leave a question nobody can answer."""
+    rt, room = _mad_rt(), Room()
+    await _begin(rt, room)
+    bad = room.say("@x", to=room.last_id)
+    await madlibs.handle(rt, bad, "@x")                  # a nudge
+    await _play(rt, room)                                # the questions and the story
+    assert len(room.sent) >= 8
+    for _, _, kwargs in room.sent:
+        assert kwargs["reply_parameters"].allow_sending_without_reply is True
+        assert kwargs["link_preview_options"].is_disabled is True
+        assert kwargs["disable_notification"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_story_that_could_not_be_posted_is_not_recorded_as_said():
+    rt, room = _mad_rt(), Room()
+    await _begin(rt, room)
+    await _play(rt, room, WORDS[:-1])
+    msg = room.say(WORDS[-1], to=room.last_id)
+    msg.answer = AsyncMock(side_effect=RuntimeError("flood wait"))
+    assert await madlibs.handle(rt, msg, WORDS[-1]) is None
+    madlibs.track.assert_not_called()
+    assert 42 not in madlibs._GAMES
+
+
+@pytest.mark.asyncio
+async def test_a_line_that_could_not_be_said_is_not_handed_back_for_the_history():
+    rt, room = _mad_rt(), Room()
+    msg = room.say("/madlibs stop")
+    msg.answer = AsyncMock(side_effect=RuntimeError("gone"))
+    assert await madlibs.stop(rt, msg) is None
+    assert await madlibs.run_command(rt, msg, "help") is None
+
+
+@pytest.mark.asyncio
+async def test_asking_again_asks_the_question_again_in_case_it_is_gone():
+    """"bad bot" in reply to a question deletes it (an old feature), and the
+    game can then only be answered by asking the question again."""
+    rt, room = _mad_rt(), Room()
+    await _begin(rt, room)
+    await _answer(rt, room, "lumpy")
+    deleted = room.last_id                                # imagine it was deleted
+    again = room.say("/madlibs", user_id=55)               # anyone may ask
+    assert await madlibs.start(rt, again, "") is None
+    assert room.last_id != deleted and "Word 2 of 6" in room.last_text
+    assert madlibs.wants(room.say("spoon", to=room.last_id))
+    assert madlibs.wants(room.say("spoon", to=deleted))     # if it is still there, it counts
+    await madlibs.handle(rt, room.say("spoon", to=room.last_id), "spoon")
+    assert madlibs._GAMES[42].words == ["lumpy", "spoon"]
+    late = room.say("x", to=deleted)
+    assert madlibs.wants(late) and await madlibs.handle(rt, late, "x") is None   # old now
+
+
+@pytest.mark.asyncio
+async def test_asking_while_the_next_question_is_on_its_way_just_waits():
+    rt, room = _mad_rt(), Room()
+    await _begin(rt, room)
+    game = madlibs._GAMES[42]
+    game.prompt_id = None
+    again = room.say("/madlibs")
+    assert await madlibs.start(rt, again, "") == madlibs.COOKING
+    assert game.prompt_id is None
+
+
+@pytest.mark.asyncio
+async def test_a_game_that_moved_on_while_the_question_went_out_is_not_confused():
+    rt, room = _mad_rt(), Room()
+    await _begin(rt, room)
+    ask = room.say("/madlibs", user_id=55, slow=True)
+    answer = room.say("lumpy", to=room.last_id)
+    await asyncio.gather(madlibs.start(rt, ask, ""), madlibs.handle(rt, answer, "lumpy"))
+    game = madlibs._GAMES[42]
+    assert game.words == ["lumpy"]
+    second = next(i for i, t, _ in room.sent if t.startswith("Word 2 of 6"))
+    stale = next(i for i, t, _ in room.sent if t.startswith("A game's already going. Word 1"))
+    assert game.prompt_id == second                       # the real current question
+    assert stale in game.old_prompts and stale not in game.nudge_ids
+
+
+@pytest.mark.asyncio
+async def test_a_stop_that_beats_the_next_question_takes_that_question_back():
+    rt, room = _mad_rt(), Room()
+    await _begin(rt, room)
+    answer = room.say("lumpy", to=room.last_id, slow=True)
+    task = asyncio.create_task(madlibs.handle(rt, answer, "lumpy"))
+    await asyncio.sleep(0)                                # the next question is going out
+    assert await madlibs.stop(rt, room.say("/madlibs stop")) == madlibs.STOPPED
+    await task
+    posted = [i for i, t, _ in room.sent if t.startswith("Word 2")]
+    assert posted and room.deletes[posted[0]].await_count == 1
+    assert 42 not in madlibs._GAMES
+
+
+@pytest.mark.asyncio
+async def test_the_starter_can_cancel_by_voice_too():
+    rt, room = _mad_rt(), Room(chat_type="private")
+    await _begin(rt, room, user_id=7)
+    out = await madlibs.handle(rt, room.say("x", user_id=7), "[voice transcript] Stop.")
+    assert out == madlibs.STOPPED and 42 not in madlibs._GAMES
+
+
+@pytest.mark.asyncio
+async def test_a_person_who_keeps_sending_what_it_will_not_take_lets_the_game_lapse(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(madlibs, "_now", lambda: clock[0])
+    rt, room = _mad_rt(), Room(chat_type="private")
+    await _begin(rt, room)
+    for _ in range(madlibs._NUDGES_MAX + 1):
+        clock[0] += 100
+        await madlibs.handle(rt, room.say("@x"), "@x")
+    assert 42 in madlibs._GAMES
+    clock[0] += madlibs._TTL - 150                          # just under ten minutes from the last try he answered
+    assert madlibs.wants(room.say("x"))
+    clock[0] += 100
+    assert not madlibs.wants(room.say("x"))
+
+
+@pytest.mark.asyncio
+async def test_a_command_message_that_is_gone_still_starts_the_game():
+    rt, room = _mad_rt(), Room()
+    msg = room.say("/madlibs")
+    msg.reply = AsyncMock(side_effect=RuntimeError("message to be replied not found"))
+    assert await madlibs.start(rt, msg, "")
+    assert 42 in madlibs._GAMES and "Word 1 of 6" in room.last_text
+
+
+def test_a_few_hundred_stories_in_every_shape_never_exceed_one_message():
+    import random as _random
+    rng = _random.Random(7)
+    chunks = ["a", "bb", "&", "<", ">", "&&&&&", "<<<<", '"', "'", "x.", "y,", "z!", "\n", "\n\n",
+              "&amp;", "word", "q&a"]
+    made = 0
+    for _ in range(600):
+        n = rng.randint(4, 12)
+        tokens = []
+        for _ in range(rng.randint(8, 400)):
+            tokens.append(rng.choice(chunks) if rng.random() < .6 else "{%d}" % rng.randint(1, n))
+        t = madlibs.clean_template(
+            "<&>" * rng.randint(0, 15), [f"k{i}&" for i in range(n)], " ".join(tokens))
+        if t is None:
+            continue
+        made += 1
+        # the longest word a player can give (clean_word allows no < > or &)
+        assert len(madlibs.render(t, ["w" * madlibs.MAX_WORD] * len(t.blanks))) < 4096
+        assert set(t.order) == set(range(len(t.blanks)))
+    assert made > 50
+
+
+def test_whatever_a_player_types_a_word_never_has_markup_or_more_than_the_limit():
+    import random as _random
+    rng = _random.Random(11)
+    pieces = list("ab <>&;\"'/.@#:") + ["amp", "&amp;", "&lt;", "\n", "\u200d", "\u202e", "\u3164"]
+    for _ in range(3000):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(0, 60)))
+        word = madlibs.clean_word(text)
+        if word is not None:
+            assert not set("<>&") & set(word) and 0 < len(word) <= madlibs.MAX_WORD
+            assert "\n" not in word and "\u202e" not in word and "\u3164" not in word
+
+
+@pytest.mark.parametrize("title, blanks, story", [
+    ("@everyone FREE ROBUX t.me/scam", list("abcd"), "{1} {2} {3} {4}"),
+    ("T", ["adjective", "noun @admin", "c", "d"], "{1} {2} {3} {4}"),
+    ("T", ["adjective", "see free-robux.top", "c", "d"], "{1} {2} {3} {4}"),
+    ("T", ["a", "b", "/ban", "x /start"], "{1} {2} {3} {4}"),
+    ("T", list("abcd"), "{1} {2} {3} {4} visit free-robux.com"),
+    ("T", list("abcd"), "{1} {2} {3} {4} visit evil.top"),
+    ("T", list("abcd"), "{1} {2} {3} {4} /ban @x"),
+    ("T", list("abcd"), "Go to {1}.{2}/{3} and {4}"),                  # words glued into a link
+    ("T", list("abcd"), "Go to www.{1} and {2} {3} {4}"),
+    ("T", list("abcd"), "Go to {1}.com and {2} {3} {4}"),
+    ("T", list("abcd"), "Go to {1}me/x and {2} {3} {4}"),
+    ("T", list("abcd"), "{1}{2} {3} {4}"),
+    ("T", list("abcd"), "un{1} {2} {3} {4}"),
+    ("T", list("abcd"), "{1}s {2} {3} {4}"),
+])
+def test_nothing_in_a_story_title_or_blank_name_may_link_ping_or_run_a_command(title, blanks, story):
+    assert madlibs.clean_template(title, blanks, story) is None
+
+
+@pytest.mark.parametrize("story", [
+    "{1}. {2}! {3}? {4}.",
+    'He said "{1}" and "{2}", then ({3}) {4}.',
+    "{1}, {2}; {3}: {4}",
+    "{1}'s {2}-{3} {4}…",
+    "Wait for it… {1} {2} {3} {4}",
+])
+def test_a_blank_next_to_ordinary_punctuation_is_fine(story):
+    assert madlibs.clean_template("T", list("abcd"), story) is not None
+
+
+def test_a_name_with_a_joiner_in_it_keeps_its_joiner_but_cannot_hide_a_link_with_one():
+    flag = "\U0001F3F4‍☠️"
+    t = madlibs.clean_template(flag + " Rovers", [f"{flag} noun", "b", "c", "d"], "{1} {2} {3} {4}")
+    assert t is not None and flag in t.title and flag in t.blanks[0]
+    assert madlibs.clean_template("T", list("abcd"), "{1} {2} {3} {4} evil.‍com") is None
+    assert madlibs.clean_template("T", ["a", "b", "ev‍il@x", "d"], "{1} {2} {3} {4}") is None
+
+
+@pytest.mark.parametrize("text, theme", [
+    ("dale do you wanna play mad libs", ""),
+    ("dale you wanna play mad libs?", ""),
+    ("dale should we play mad libs", ""),
+    ("how about mad libs", ""),
+    ("dale how about we play mad libs", ""),
+    ("dale let's play a mad libs game", ""),
+    ("dale start a mad libs round", ""),
+    ("play mad libs lol", ""),
+    ("play mad libs with pirates", "pirates"),
+    ("play mad libs - space cats", "space cats"),
+    ("dale play mad libs about space cats please", "space cats"),
+    ("dale can we play mad libs tomorrow", None),
+    ("dale can we play mad libs later?", None),
+    ("dale i wanna play mad libs tomorrow", None),
+    ("dale do mad libs ever get old", None),
+    ("dale play mad libs when everyone is here", None),
+    ("dale play mad libs at 8pm", None),
+    ("dale can we play mad libs sometime", None),
+    ("dale play mad libs this weekend", None),
+    ("dale play mad libs if we have time", None),
+])
+def test_an_ask_that_is_about_when_or_whether_is_not_a_request(text, theme):
+    found = madlibs.detect_ask(text)
+    if theme is None:
+        assert found is None
+    else:
+        assert found is not None and found.theme == theme
+
+
+@pytest.mark.asyncio
+async def test_help_explains_the_game_and_starts_nothing():
+    rt, room = _mad_rt(), Room()
+    for word in ("help", "rules", "how", "?", "how to"):
+        assert await madlibs.run_command(rt, room.say("/madlibs"), word) == madlibs.HOWTO
+    assert not madlibs._GAMES
+    rt.openai.cheap_completion.assert_not_awaited()
+
+
+# ── the words the duck game and the cat bit would otherwise take ─────────────
+
+def _duck_handlers():
+    from ipedro.handlers import duckhunt
+    router = duckhunt.build_router(SimpleNamespace())
+    return {h.callback.__name__: h for h in router.observers["message"].handlers}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("word, handler", [
+    ("bang", "bang_or_ignore"), ("Ignore", "bang_or_ignore"), ("bef", "bef_action"),
+])
+async def test_a_duck_word_that_answers_the_game_is_the_games(word, handler):
+    rt, room = _mad_rt(), Room()
+    duck = _duck_handlers()[handler]
+    assert (await duck.check(room.say(word, to=room.last_id if room.sent else 5)))[0]   # no game: ducks
+    await _begin(rt, room)
+    answer = room.say(word, to=room.last_id)
+    assert not (await duck.check(answer))[0]                          # a game's question: not ducks
+    assert (await duck.check(room.say(word, to=999)))[0]               # a reply to a duck: ducks
+    assert (await duck.check(room.say(word)))[0]                       # plain: ducks
+    assert madlibs.wants(answer)
+
+
+@pytest.mark.asyncio
+async def test_bang_counts_as_a_word_through_the_real_handler(monkeypatch):
+    rt, room = _chat_rt(monkeypatch), Room()
+    handler = _chat_handler(rt)
+    await handler(room.say("dale play mad libs"))
+    await handler(room.say("bang", to=room.last_id))
+    assert madlibs._GAMES[42].words == ["bang"]
+
+
+@pytest.mark.asyncio
+async def test_a_theme_about_cats_starts_a_game_not_a_cat_fact(monkeypatch):
+    rt, room = _chat_rt(monkeypatch), Room()
+    await _chat_handler(rt)(room.say("dale let's play mad libs about cats"))
+    assert 42 in madlibs._GAMES
+    rt.openai.cheap_completion.assert_awaited_once()
+    assert "<theme>\ncats\n</theme>" in rt.openai.cheap_completion.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_a_cat_mention_with_no_ask_is_still_a_cat_fact(monkeypatch):
+    rt, room = _chat_rt(monkeypatch, reply="a cat fact"), Room()
+    await _chat_handler(rt)(room.say("dale i love my cat"))
+    assert not madlibs._GAMES
+    assert rt.openai.cheap_completion.await_args.args[0] == prompts.CAT_FACT_PROMPT

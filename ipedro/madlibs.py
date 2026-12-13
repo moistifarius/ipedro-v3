@@ -10,16 +10,21 @@ the players' words in bold.
 
 The story is one cheap model call (kind ``madlibs`` is rate limited) and is
 checked in code: 4 to 12 blanks, every one used, a bounded length, nothing that
-could link or ping anyone. When the model gives nothing usable the game falls
-back to a stock story, so it always starts. Filling the blanks calls no model at
-all: the players' words are plain data that go into the text and nothing else,
-so a word can say whatever it likes and still can't talk the bot into anything.
-(Words are cleaned too: one short line, no links, no @names, no markup, no
-invisible characters.)
+could link, ping or run a command. When the model gives nothing usable the game
+falls back to a stock story, so it always starts. Filling the blanks calls no
+model: the game never sends a word anywhere, and a word goes into the story as
+plain text and nothing else, so it can't talk the bot into anything. (A word is
+kept in the chat's history like any other message, which is the chat's own
+business.) Words are cleaned: one short line, no links, commands, @names,
+brackets or invisible characters.
 
 State is in memory, one game per chat, and ends after ten idle minutes or when
 the person who started it (or an admin) stops it. A restart ends the games that
 were running; nothing is stored.
+
+Everything is sent with ``allow_sending_without_reply``: a player (or a cleanup
+bot) may delete the message the bot is answering before it answers, and a game
+that died of that would leave the chat with a question nobody can reply to.
 """
 
 from __future__ import annotations
@@ -35,13 +40,14 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 
-from aiogram.types import ForceReply, Message
+from aiogram.types import ForceReply, LinkPreviewOptions, Message, ReplyParameters
 
-from ipedro import poll_maker
+from ipedro import poll_maker, ratelimit
 from ipedro.bot_messages import track
 from ipedro.handlers.common import over_limit
 from ipedro.identity import DALE
 from ipedro.prompts import MADLIBS_PROMPT
+from ipedro.relay import _COMMAND_RE, _LINK_RE
 from ipedro.runtime import Runtime
 
 log = logging.getLogger(__name__)
@@ -63,17 +69,94 @@ _NUDGES_MAX = 5              # "one short word, please" this many times, then qu
 _PLACEHOLDER = "a word or short phrase"
 
 NO_GAME = "No Mad Libs going on here. /madlibs starts one."
-COOKING = "Hang on, I'm still writing the story."
+COOKING = "Hang on, one second."
 STOPPED = "Okay, no Mad Libs."
 NOT_YOURS = "Only whoever started it (or an admin) can stop the game."
 BAD_WORD = (
-    "One short word or phrase, please (up to 40 characters, no links or "
-    "@names). Try again."
+    "One short word or phrase, please (up to 40 characters; no links, @names "
+    "or < >). Try again, or /madlibs stop."
 )
 NO_REPLY_SENT = "Couldn't start it here: Telegram wouldn't take my message."
+HOWTO = (
+    "Mad Libs: I ask for words one at a time (reply to my question, anyone "
+    "can), then read out the story with them in. /madlibs [theme] starts a "
+    "game, /madlibs stop ends it."
+)
 
 _now = time.monotonic
 _rng = random.Random()
+
+
+# ── cleaning text ───────────────────────────────────────────────────────────
+
+_SPACE = re.compile(r"\s+")
+# Characters that are invisible or steer the text: controls, direction marks,
+# surrogates, private use, and the letters that draw as blank (the Hangul and
+# Braille fillers). Letters, emoji and punctuation all stay.
+_HIDDEN = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
+_LINEBREAKS = frozenset("\n\r\t\v\f") | {chr(0x85), chr(0x2028), chr(0x2029)}
+_BLANKS = frozenset(chr(c) for c in (
+    0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x17B4, 0x17B5, 0x180E,
+))
+# Kept in a word (a pirate flag is a skull + ZWJ + flag, Persian spells with
+# ZWNJ) but never when looking for a link, which they could otherwise hide.
+_JOINERS = frozenset({chr(0x200C), chr(0x200D)})
+
+
+def _strip_hidden(text: str, *, joiners: bool = False) -> str:
+    """`text` without the invisible and direction-steering characters; line
+    breaks and tabs become spaces so they can be collapsed. With `joiners` the
+    zero-width joiners stay."""
+    return "".join(
+        " " if ch in _LINEBREAKS else ch
+        for ch in text
+        if ch in _LINEBREAKS or (
+            ch not in _BLANKS
+            and ((ch in _JOINERS and joiners) or unicodedata.category(ch) not in _HIDDEN)
+        )
+    )
+
+
+def _tidy(value: object, limit: int) -> str:
+    """`value` as one short line, or "" when it isn't text."""
+    if not isinstance(value, str):
+        return ""
+    line = _strip_hidden(value[:limit * 4], joiners=True)
+    return _SPACE.sub(" ", line).strip()[:limit].strip()
+
+
+def _clean_story(text: str) -> str:
+    """The story with the hidden characters gone but its paragraph breaks kept."""
+    kept = "".join(
+        ch for ch in text
+        if ch == "\n" or (
+            ch not in _LINEBREAKS and ch not in _BLANKS
+            and (ch in _JOINERS or unicodedata.category(ch) not in _HIDDEN)
+        )
+    )
+    return re.sub(r"\n{3,}", "\n\n", kept).strip()
+
+
+# A word, a dot and two or more letters with no space ("free-robux.us"): what
+# Telegram links on a short or unusual ending, which the relay's list leaves
+# alone unless a path follows. Initials ("U.S.A.", "e.g.") and numbers ("3.5")
+# have single letters or digits after the dot, so they pass.
+_DOTTED = re.compile(r"\w[\w-]*\.[^\W\d_]{2,}")
+
+
+def _junk(text: str) -> bool:
+    """True when `text` has something Telegram would turn into a link, a
+    mention or a tappable command (the relay's checks, and a stricter one for
+    a domain), with nothing invisible in between to hide it."""
+    flat = _strip_hidden(text)
+    return bool(
+        "@" in flat or _LINK_RE.search(flat) or _COMMAND_RE.search(flat)
+        or _DOTTED.search(flat)
+    )
+
+
+def _esc(text: str) -> str:
+    return html.escape(text, quote=False)
 
 
 # ── the story ───────────────────────────────────────────────────────────────
@@ -93,64 +176,28 @@ class Template:
 
 
 _MARK = re.compile(r"\{(\d{1,3})\}")
-_JUNK_STORY = re.compile(r"@|://|\bwww\.|\bt\.me\b|\btelegram\.me\b", re.IGNORECASE)
-_JUNK_WORD = re.compile(
-    r"@|://|\bwww\.|\bt\.me\b|\btelegram\.me\b"
-    r"|\w\.(?:com|net|org|io|me|ru|xyz|app|dev|gg|tv|co|ly|link)\b",
-    re.IGNORECASE,
-)
-_SPACE = re.compile(r"\s+")
-# Characters that are invisible or steer the text: controls, zero-width and
-# direction marks, surrogates, private use. (Letters, emoji and punctuation all
-# stay.)
-_HIDDEN = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
-
-
-_LINEBREAKS = frozenset("\n\r\t\v\f") | {chr(0x85), chr(0x2028), chr(0x2029)}
-
-
-def _strip_hidden(text: str) -> str:
-    """`text` without the invisible and direction-steering characters; line
-    breaks and tabs become spaces so they can be collapsed."""
-    return "".join(
-        " " if ch in _LINEBREAKS else ch
-        for ch in text if ch in _LINEBREAKS or unicodedata.category(ch) not in _HIDDEN
-    )
-
-
-def _clean_story(text: str) -> str:
-    """The story with the hidden characters gone but its paragraph breaks kept."""
-    kept = "".join(
-        ch for ch in text
-        if ch == "\n" or (ch not in _LINEBREAKS and unicodedata.category(ch) not in _HIDDEN)
-    )
-    return re.sub(r"\n{3,}", "\n\n", kept).strip()
-
-
-def _tidy(value: object, limit: int) -> str:
-    """`value` as one short line, or "" when it isn't text."""
-    if not isinstance(value, str):
-        return ""
-    return _SPACE.sub(" ", _strip_hidden(value[:limit * 4])).strip()[:limit].strip()
-
-
-def _esc(text: str) -> str:
-    return html.escape(text, quote=False)
+# A blank stuck to a dot, slash, colon, @, a letter or another blank: players'
+# words could be glued into a link ("{1}.{2}", "www.{1}", "{1}/{2}", "{1}me") or
+# run together ("{1}{2}"). A blank is a whole word. Every marker is read as "}"
+# so the pattern needs no digits; "{1}." at the end of a sentence is fine.
+_GLUED = re.compile(r"\}[./:@\\][\w}]|\}[\w}]|[\w./:@\\]\}")
 
 
 def clean_template(title: object, blanks: object, story: object) -> Template | None:
     """The story if it is playable, else None. Checked here because the shape
     is asked of the model in a prompt, and a prompt is not a check: the markers
-    must name blanks that exist, enough of them must be used, and what we would
-    send must fit in one message."""
+    must name blanks that exist, enough of them must be used, nothing may link
+    or ping (in the story, the title or a blank's name), and what we would send
+    must fit in one message."""
     if not isinstance(story, str) or not isinstance(blanks, (list, tuple)):
         return None
     if len(story) > MAX_STORY:
         return None
     story = _clean_story(story)
-    if _JUNK_STORY.search(story):
-        return None
     labels = [_tidy(b, MAX_LABEL) for b in blanks[:MAX_BLANKS * 3]]
+    title = _tidy(title, MAX_TITLE) or "Mad Libs"
+    if _junk(story) or _junk(title) or any(_junk(label) for label in labels):
+        return None
     seq: list[int] = []
     parts: list[str] = []
     last = 0
@@ -163,6 +210,8 @@ def clean_template(title: object, blanks: object, story: object) -> Template | N
     parts.append(story[last:])
     if any("{" in p or "}" in p for p in parts):
         return None                  # a marker that didn't parse would be printed as is
+    if _GLUED.search(_MARK.sub("}", story)):
+        return None
     if any(not 0 <= i < len(labels) or not labels[i] for i in seq):
         return None
     renumbered: dict[int, int] = {}
@@ -174,7 +223,7 @@ def clean_template(title: object, blanks: object, story: object) -> Template | N
     for old, new in renumbered.items():
         kinds[new] = labels[old]
     template = Template(
-        title=_tidy(title, MAX_TITLE) or "Mad Libs",
+        title=title,
         blanks=tuple(kinds),
         parts=tuple(parts),
         order=tuple(renumbered[i] for i in seq),
@@ -209,15 +258,17 @@ def parse_reply(text: str | None) -> Template | None:
     return None
 
 
-# Always playable, and no model: what a game falls back to.
+# Always playable, and no model: what a game falls back to. No "a {blank}" (the
+# word isn't known, so "a" could be "an") and each blank's label fits how the
+# word is used ("verb" where the story needs the plain form).
 _STOCK: tuple[tuple[str, tuple[str, ...], str], ...] = (
     (
         "The Worst Road Trip",
         ("name of someone in the room", "adjective", "vehicle", "place",
-         "plural noun", "past-tense verb", "food", "number"),
-        "Last summer {1} decided to drive to {4} in a {2} {3}. Nobody checked "
-        "the gas. By mile {8} we had run out of snacks, so we ate a bag of "
-        "{5} and a whole {7}, and the {3} started to {6} all on its own. "
+         "plural noun", "verb", "food", "number over one"),
+        "Last summer {1} decided to drive to {4} in the {2} {3}. Nobody checked "
+        "the gas. By mile {8} we had run out of snacks, so we ate a whole "
+        "bag of {5} and some {7}, and the {3} started to {6} all on its own. "
         "{1} says it was the best trip ever. The rest of us are still "
         "recovering.",
     ),
@@ -233,29 +284,29 @@ _STOCK: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ),
     (
         "Alien Visit",
-        ("adjective", "plural noun", "place", "number", "verb", "silly word",
-         "animal", "name of someone in the room"),
-        "A {1} spaceship landed in {3} last night. Out came {4} aliens "
-        "carrying {2}, and they all began to {5} at the nearest {7}. Their "
-        "leader said only one word, \"{6}\", and then asked to speak to "
-        "{8}. Scientists are still confused, but the {7} seems fine.",
+        ("adjective", "plural noun", "place", "number over one", "verb",
+         "animal", "silly word", "name of someone in the room"),
+        "The {1} spaceship landed in {3} last night. Out came {4} aliens "
+        "carrying {2}, and they all began to {5} at the nearest {6}. Their "
+        "leader said only one word, \"{7}\", and then asked to speak to "
+        "{8}. Scientists are still confused, but the {6} seems fine.",
     ),
     (
         "Office Disaster",
         ("name of someone in the room", "adjective", "noun", "verb ending in -ing",
          "plural noun", "past-tense verb", "food", "silly word"),
-        "Monday morning, {1} walked into the office with a {2} {3} and "
+        "Monday morning, {1} walked into the office with the {2} {3} and "
         "started {4} in the hallway. Within minutes the printer was full of "
-        "{5}, the boss had {6}, and someone had microwaved a {7}. The "
+        "{5}, the boss {6}, and someone had microwaved the {7}. The "
         "meeting was cancelled. The only thing anyone said was \"{8}\".",
     ),
     (
         "The Camping Trip",
         ("adjective", "plural noun", "name of someone in the room", "animal",
-         "verb ending in -ing", "number", "silly word", "past-tense verb"),
+         "number over one", "verb ending in -ing", "silly word", "past-tense verb"),
         "We pitched our {1} tent next to a lake full of {2}. {3} swore "
-        "there was a {4} in the woods, so we spent {6} hours {5} around the "
-        "fire. At midnight something shouted \"{7}\" and everyone {8} into "
+        "the {4} was somewhere in the woods, so we spent {5} hours {6} around "
+        "the fire. At midnight something shouted \"{7}\" and everyone {8} into "
         "the tent. In the morning the {4} was gone, and so was the "
         "marshmallow bag.",
     ),
@@ -305,23 +356,26 @@ async def draft(openai, *, theme: str, chat_id: int | None = None) -> Template |
 _VOICE_PREFIX = "[voice transcript] "
 
 
+def _spoken(text: str) -> str:
+    """What was said: a voice note arrives as its transcript with a label."""
+    return text[len(_VOICE_PREFIX):] if text.startswith(_VOICE_PREFIX) else text
+
+
 def clean_word(text: str | None) -> str | None:
     """A player's answer as one short line of plain text, or None when it
-    isn't one: empty, too long, a command, a link, an @name, or nothing but
-    punctuation. Markup characters are dropped (the story goes out as HTML and
-    a word must stay a word)."""
+    isn't one: empty, too long, a command, a link, an @name, a bracket, or
+    nothing but punctuation or blank-looking characters. An "&" reads as
+    "and" (the story goes out as HTML and a word must stay a word)."""
     if not text:
         return None
-    text = text[:400]
-    if text.startswith(_VOICE_PREFIX):
-        text = text[len(_VOICE_PREFIX):]
-    word = _SPACE.sub(" ", re.sub(r"[<>]", "", _strip_hidden(text))).strip()
-    if not any(c.isalnum() or unicodedata.category(c).startswith("S") for c in word):
+    word = _SPACE.sub(" ", _strip_hidden(_spoken(text[:400]), joiners=True)).strip()
+    if "<" in word or ">" in word:
+        return None
+    flat = _strip_hidden(word)
+    if not any(c.isalnum() or unicodedata.category(c).startswith("S") for c in flat):
         return None
     word = _SPACE.sub(" ", word.replace("&", " and ")).strip()
-    if not word or len(word) > MAX_WORD or word.startswith("/"):
-        return None
-    if _JUNK_WORD.search(word):
+    if not word or len(word) > MAX_WORD or word.startswith("/") or _junk(word):
         return None
     return word
 
@@ -336,7 +390,7 @@ class Game:
     words: list[str] = field(default_factory=list)
     prompt_id: int | None = None          # the question being answered now
     old_prompts: set[int] = field(default_factory=set)   # earlier ones
-    nudge_ids: set[int] = field(default_factory=set)     # "try again" messages
+    nudge_ids: set[int] = field(default_factory=set)     # the question, asked again
     touched: float = 0.0
     nudges: int = 0
 
@@ -408,33 +462,85 @@ def _question(game: Game, *, first: bool, private: bool) -> str:
     )
 
 
-async def _send(msg: Message, text: str, plain: str, *, force: bool = False):
-    """Reply with `text` (HTML). If Telegram rejects the markup the plain
-    version goes instead; None when nothing could be sent. `force` asks the
-    player's app to open a reply (a private chat, where it is the only way to
-    answer without typing a command-looking message)."""
-    kwargs: dict = {"disable_notification": True}
+def _kwargs(msg: Message, *, force: bool = False) -> dict:
+    """How every send goes out: quietly, as a reply that still posts if the
+    message it answers is already gone, with no link preview."""
+    kwargs: dict = {
+        "disable_notification": True,
+        "reply_parameters": ReplyParameters(
+            message_id=msg.message_id, allow_sending_without_reply=True,
+        ),
+        "link_preview_options": LinkPreviewOptions(is_disabled=True),
+    }
     if force:
         kwargs["reply_markup"] = ForceReply(
             force_reply=True, input_field_placeholder=_PLACEHOLDER,
         )
+    return kwargs
+
+
+async def _send(msg: Message, text: str, plain: str, *, force: bool = False):
+    """Post `text` (HTML). If Telegram rejects the markup the plain version
+    goes instead; None when nothing could be sent. `force` asks the player's
+    app to open a reply (a private chat, where it is the only way to answer
+    without typing a command-looking message)."""
     for body, mode in ((text, "HTML"), (plain, None)):
         try:
-            return await msg.reply(body, parse_mode=mode, **kwargs)
+            return await msg.answer(body, parse_mode=mode, **_kwargs(msg, force=force))
         except Exception as exc:
             log.info("mad libs send failed in %s: %s: %s", msg.chat.id,
                      type(exc).__name__, exc)
     return None
 
 
-async def _say(msg: Message, text: str) -> str:
-    with contextlib.suppress(Exception):
-        await msg.reply(text, disable_notification=True)
-    return text
+async def _plain(msg: Message, text: str):
+    """Post `text` as it is; the message sent, or None."""
+    try:
+        return await msg.answer(text, parse_mode=None, **_kwargs(msg))
+    except Exception as exc:
+        log.info("mad libs send failed in %s: %s: %s", msg.chat.id,
+                 type(exc).__name__, exc)
+        return None
+
+
+async def _say(msg: Message, text: str) -> str | None:
+    """Say `text`. It is returned for the chat's history only if it was said."""
+    return text if await _plain(msg, text) is not None else None
 
 
 def _private(msg: Message) -> bool:
     return getattr(msg.chat, "type", None) == "private"
+
+
+def _refund(rt: Runtime, msg: Message) -> None:
+    """Give back the use that was counted: nothing came of it."""
+    user = getattr(msg, "from_user", None)
+    if user is None or user.id in rt.settings.admin_ids:
+        return
+    ratelimit.LIMITER.refund(("madlibs", "user", user.id))
+    ratelimit.LIMITER.refund(("madlibs", "chat", msg.chat.id))
+
+
+async def _reask(msg: Message, game: Game) -> str | None:
+    """A game is already going: ask its current question again, as a new
+    message. The old one may be gone (someone told the bot it was bad and it
+    deleted it, or an admin cleared it), and then nobody could answer it."""
+    if game.prompt_id is None:                 # the next question is on its way
+        return await _say(msg, COOKING)
+    private = _private(msg)
+    ask = "A game's already going. " + _question(game, first=False, private=private)
+    seen = (game.prompt_id, len(game.words))
+    sent = await _send(msg, ask, _unmark(ask), force=private)
+    if sent is None:
+        return None
+    asked = getattr(sent, "message_id", None)
+    if _GAMES.get(game.chat_id) is game and (game.prompt_id, len(game.words)) == seen:
+        game.nudge_ids.add(game.prompt_id)     # the old one still counts, if it's there
+        game.prompt_id = asked
+        game.touched = _now()
+    elif asked is not None:
+        game.old_prompts.add(asked)            # the game moved on while it went out
+    return None
 
 
 async def start(rt: Runtime, msg: Message, theme: str = "") -> str | None:
@@ -443,11 +549,7 @@ async def start(rt: Runtime, msg: Message, theme: str = "") -> str | None:
     chat_id = msg.chat.id
     game = _live(chat_id)
     if game is not None:
-        return await _say(
-            msg,
-            f"A game's already going here: word {len(game.words) + 1} of "
-            f"{game.total}. Reply to my last question, or /madlibs stop.",
-        )
+        return await _reask(msg, game)
     if chat_id in _STARTING:
         return await _say(msg, COOKING)
     _STARTING.add(chat_id)
@@ -468,6 +570,7 @@ async def start(rt: Runtime, msg: Message, theme: str = "") -> str | None:
         ask = _question(game, first=True, private=private)
         sent = await _send(msg, ask, _unmark(ask), force=private)
         if sent is None:
+            _refund(rt, msg)
             return await _say(msg, NO_REPLY_SENT)
         game.prompt_id = getattr(sent, "message_id", None)
         game.touched = _now()
@@ -534,13 +637,16 @@ _STOP_WORDS = re.compile(
     r"\W*(?:stop|cancel|end|quit|abort)(?:\s+(?:it|the\s+game|game|mad\s*libs))?\W*",
     re.IGNORECASE,
 )
+_HELP_WORDS = re.compile(r"\W*(?:help|rules|how|how\s+to|usage|\?)\W*", re.IGNORECASE)
 
 
 async def run_command(rt: Runtime, msg: Message, args: str) -> str | None:
-    """/madlibs [theme | stop]."""
+    """/madlibs [theme | stop | help]."""
     args = args.strip()
     if len(args) <= 40 and _STOP_WORDS.fullmatch(args):
         return await stop(rt, msg)
+    if len(args) <= 40 and _HELP_WORDS.fullmatch(args):
+        return await _say(msg, HOWTO)
     return await start(rt, msg, args)
 
 
@@ -552,12 +658,11 @@ async def handle(rt: Runtime, msg: Message, typed: str) -> str | None:
     if game is None:
         return None
     private = _private(msg)
-    words_before = list(game.words)
     if not private:
         quoted = getattr(getattr(msg, "reply_to_message", None), "message_id", None)
         if quoted is None or (quoted != game.prompt_id and quoted not in game.nudge_ids):
             return None          # an earlier question, or the next one isn't out yet
-    said = typed.strip()
+    said = _spoken(typed).strip()
     if len(said) <= 60 and _CANCEL.fullmatch(said) and await _may_stop(
         rt, msg, game, ask_telegram=False,
     ):
@@ -566,15 +671,18 @@ async def handle(rt: Runtime, msg: Message, typed: str) -> str | None:
         return await _say(msg, STOPPED)
     word = clean_word(typed)
     if word is None:
-        game.touched = _now()
         game.nudges += 1
         if game.nudges <= _NUDGES_MAX:
-            # Someone will reply to THIS message, the newest thing he said, so
-            # it counts as the question being asked again.
-            with contextlib.suppress(Exception):
-                sent = await msg.reply(BAD_WORD, disable_notification=True)
-                if game.words == words_before and _GAMES.get(chat_id) is game:
-                    game.nudge_ids.add(sent.message_id)
+            # Only a try he answered keeps the game alive: after that a person
+            # who keeps sending things he won't take lets it lapse like any
+            # other idle game. And whoever replies next will reply to THIS
+            # message, the newest thing he said, so it is the question again.
+            game.touched = _now()
+            seen = len(game.words)
+            sent = await _plain(msg, BAD_WORD)
+            asked = getattr(sent, "message_id", None)
+            if asked is not None and len(game.words) == seen and _GAMES.get(chat_id) is game:
+                game.nudge_ids.add(asked)
         return None
     # From here to the send there is no await between reading the state and
     # changing it, so two answers to the same question can't both count.
@@ -591,14 +699,21 @@ async def handle(rt: Runtime, msg: Message, typed: str) -> str | None:
             del _GAMES[chat_id]
         plain = render(game.template, game.words, markup=False)
         sent = await _send(msg, render(game.template, game.words), plain)
-        if sent is not None:
-            track(chat_id, getattr(sent, "message_id", None), plain)
+        if sent is None:
+            return None            # nothing was posted, so nothing is recorded as said
+        track(chat_id, getattr(sent, "message_id", None), plain)
         return plain
     ask = _question(game, first=False, private=private)
     sent = await _send(msg, ask, _unmark(ask), force=private)
-    if sent is None or _GAMES.get(chat_id) is not game:
+    if sent is None:
         if _GAMES.get(chat_id) is game:
-            del _GAMES[chat_id]
+            del _GAMES[chat_id]   # no way to ask the next word: drop it, don't strand it
+        return None
+    if _GAMES.get(chat_id) is not game:
+        # Stopped (or lapsed) while the question was going out: take it back,
+        # so nobody is left with a question for a game that isn't there.
+        with contextlib.suppress(Exception):
+            await sent.delete()
         return None
     game.prompt_id = getattr(sent, "message_id", None)
     game.touched = _now()
@@ -608,8 +723,9 @@ async def handle(rt: Runtime, msg: Message, typed: str) -> str | None:
 # ── "dale let's play mad libs" ──────────────────────────────────────────────
 
 _WANT = (
-    r"(?:(?:can|could|shall|may)\s+(?:we|i|us)|(?:we|i)\s+(?:wanna|want\s+to)"
-    r"|wanna|want\s+to)"
+    r"(?:(?:can|could|shall|may|should)\s+(?:we|i|us)"
+    r"|(?:do\s+(?:you|u)\s+|you\s+|we\s+|i\s+)?(?:wanna|want\s+to)"
+    r"|(?:how|what)\s+about(?:\s+we)?)"
 )
 _VERB = (
     r"(?:play|start|do|run|have|host|begin|try|make|give\s+(?:us|me)|get)"
@@ -628,9 +744,20 @@ def _ask_re(names: str) -> re.Pattern:
 
 
 _BARE_REST = re.compile(r"\W*(?:time|please|pls|plz|now|anyone|\?)?\W*", re.IGNORECASE)
-_THEME_LEAD = re.compile(
-    r"^\W*(?:(?:about|on|with|themed|theme|called|based\s+on|set\s+in|where|featuring"
-    r"|using|around)\b\W*)?",
+# A theme comes after a word that says so ("about pirates", "with a cat in it",
+# ": a haunted office"). Words that only follow the ask ("lol", "everyone")
+# are no theme.
+_THEME = re.compile(
+    r"\s*(?:(?:about|on|with|themed|theme|called|based\s+on|set\s+in|where|"
+    r"featuring|using|around|involving)\b|[:\-–—])\s*(?P<t>\S.*)",
+    re.IGNORECASE | re.DOTALL,
+)
+# Something said about when, or whether, rather than a request: "can we play
+# mad libs tomorrow", "do mad libs ever get old".
+_DEFERRAL = re.compile(
+    r"\W*(?:(?:later|tomorrow|tonight|sometime|someday|soon|next|when|whenever|if|once|"
+    r"after|before|until|till|maybe|ever|again|"
+    r"this\s+(?:weekend|evening|week|afternoon|morning))\b|at\s+\d)",
     re.IGNORECASE,
 )
 
@@ -644,8 +771,8 @@ def detect_ask(text: str | None, *, names: str | None = None) -> MadlibsAsk | No
     """None when `text` isn't asking to play Mad Libs. The ask must open the
     message ("dale let's play mad libs", "start a mad libs about pirates",
     "mad libs please"), so talk ABOUT it ("i love mad libs", "we should play
-    mad libs sometime") starts nothing. Only the start is read, so a long
-    message can't make the match expensive."""
+    mad libs sometime", "can we play mad libs tomorrow") starts nothing. Only
+    the start is read, so a long message can't make the match expensive."""
     if not text:
         return None
     names = names or DALE.names_pattern
@@ -659,12 +786,12 @@ def detect_ask(text: str | None, *, names: str | None = None) -> MadlibsAsk | No
         if len(rest) > 40 or _BARE_REST.fullmatch(rest) is None:
             return None
         return MadlibsAsk(theme="")
-    theme = poll_maker.polite_re(names).sub(" ", rest)
-    theme = _THEME_LEAD.sub("", _SPACE.sub(" ", theme)).strip()
+    if _DEFERRAL.match(rest):
+        return None
+    found = _THEME.match(rest)
+    if found is None:
+        return MadlibsAsk(theme="")
+    theme = poll_maker.polite_re(names).sub(" ", found.group("t"))
+    theme = _SPACE.sub(" ", theme).strip()
     theme = re.sub(r"^\W+", "", re.sub(r"^\W+", "", theme)[::-1])[::-1]
-    if re.fullmatch(
-        r"(?:everyone|everybody|together|now|guys|y'?all|tonight|already|"
-        r"real quick|quick|then|too|again|here|\W)*", theme, re.IGNORECASE,
-    ):
-        theme = ""
     return MadlibsAsk(theme=theme[:MAX_THEME])

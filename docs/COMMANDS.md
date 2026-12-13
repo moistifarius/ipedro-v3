@@ -95,24 +95,40 @@ asks for the words one at a time ("Word 3 of 8: plural noun") without showing th
 story; when the last blank is filled it posts the story with everyone's words in
 bold. Add a theme (`/madlibs pirates`) to steer the story, or leave it out and
 he picks. In plain words: "dale let's play mad libs", "start a mad libs about
-cats", "can we do mad libs" (in a group he has to be named, replied to or
-mentioned, so two members saying it to each other starts nothing).
+cats", "can we do mad libs" (in a group he has to be named or replied to, so two
+members saying it to each other starts nothing; a theme comes after "about",
+"with", "on" or a colon, and "can we play mad libs tomorrow" is not a request).
+`/madlibs help` says how it works.
 
 - **Who answers.** Anyone in the chat, whichever of them is first. In a group an
   answer is a *reply to his current question* (nothing else is read, so the chat
   carries on as usual around the game, and a reply to an earlier question is
-  quietly ignored); in a private chat it is simply the next message.
-- **What counts as a word.** One short line, up to 40 characters, no links,
-  `@names` or markup (those are rejected with "one short word or phrase,
-  please", up to five times, then he stays quiet).
+  quietly ignored); in a private chat it is simply the next message. A reply to
+  his "try again" message counts as a reply to the question. Even the duck
+  words (`bang`, `bef`, `ignore`) are words when they reply to the question.
+- **If the question goes missing** (someone replied "bad bot" to it, or an
+  admin cleared it), `/madlibs` again, from anyone, asks the current question
+  again.
+- **What counts as a word.** One short line, up to 40 characters, with no
+  links (a bare `name.com` or `name.us` counts), `/commands`, `@names`, `< >`
+  or invisible characters. Those are refused with "one short word or phrase,
+  please", up to five times, then he stays quiet (and a game nobody is
+  answering lapses like any idle game). An `&` reads as "and"; emoji and
+  joined emoji (🏴‍☠️) are fine.
 - **Ending it.** `/madlibs stop` (the person who started it, a chat admin, or a
-  bot admin), or the starter saying "cancel" / "stop" as the answer. A game also
-  ends after ten idle minutes and when the bot restarts. One game per chat.
+  bot admin), or the starter saying "cancel" / "stop" as the answer (typed or
+  by voice note). A game also ends after ten idle minutes and when the bot
+  restarts. One game per chat.
 - **The story** is one cheap model call, checked in code (4 to 12 blanks, every
-  blank used, bounded length, no links or @names). If the model gives nothing
-  usable the game falls back to one of five stock stories, so it always
-  starts. The words themselves go into the text and nowhere else: no model reads
-  them, so a word can't talk him into anything.
+  blank used and a whole word of its own, bounded length, and no links, `@names`
+  or commands in the story, its title or the names of the blanks). If the model
+  gives nothing usable the game falls back to one of five stock stories, so it
+  always starts. The game never sends the players' words to a model: they go
+  into the text and nowhere else (they are kept in the chat's history like any
+  message), so a word can't talk him into anything.
+- **If Telegram refuses a send** (the message he is answering was deleted a
+  moment ago) it goes out anyway, without the reply. If nothing can be sent at
+  all, the game is dropped rather than left waiting, and the use is given back.
 - **Limit.** 6 games per person per hour (12 per chat); bot admins are exempt.
 
 ### Spend limits

@@ -954,6 +954,32 @@ def build_router(rt: Runtime) -> Router:
                         "reaction record failed for %s: %s", msg.chat.id, exc,
                     )
 
+        # "dale let's play mad libs" → start the game here. Ahead of the cat
+        # bit below, which would answer "mad libs about cats" with a cat fact.
+        # Only when he is being talked to: named, replied to, a private chat,
+        # or a chat set to answer everything (the same test as for an answer,
+        # with no chance roll), so two members saying "let's play mad libs" to
+        # each other aren't asking him. Regex only, and the ask has to open the
+        # message.
+        madlibs_ask = madlibs.detect_ask(typed, names=ident.names_pattern)
+        if madlibs_ask is not None and should_respond(
+            cfg.response_policy,
+            IncomingMessage(
+                text=typed,
+                has_mention_of_bot=(
+                    _has_bot_mention(msg, bot_username) or _mentions_pedro(typed, ident)
+                ),
+                is_reply_to_bot=_is_reply_to_bot(msg, bot_id),
+                is_command=False,
+                chat_type=msg.chat.type,
+            ),
+            ambient_probability=0.0,
+        ):
+            made = await madlibs.start(rt, msg, madlibs_ask.theme)
+            if made:
+                await _record_bot_turn(rt, cfg, msg.chat.id, made)
+            return
+
         # Cat mention: drop a dubious cat fact and stop. Skip the regular
         # AI reply so the bot doesn't both fact and chat. Meme requests
         # win though — "meme about cats" wants a meme, not a cat fact —
@@ -1119,24 +1145,6 @@ def build_router(rt: Runtime) -> Router:
                 rt, msg, poll_ask.rest, ask_text=poll_ask.ask,
                 vision_ok=cfg.vision_enabled,
             )
-            if made:
-                await _record_bot_turn(rt, cfg, msg.chat.id, made)
-            return
-
-        # "dale let's play mad libs" → start the game here. Only when he is
-        # being talked to (named, replied to, a private chat, or a chat set to
-        # answer everything): two members saying "we should play mad libs" to
-        # each other aren't asking him. Regex only, and the ask has to open the
-        # message.
-        madlibs_ask = (
-            madlibs.detect_ask(typed, names=ident.names_pattern)
-            if (
-                incoming.has_mention_of_bot or incoming.is_reply_to_bot
-                or msg.chat.type == "private" or cfg.response_policy == "always"
-            ) else None
-        )
-        if madlibs_ask is not None:
-            made = await madlibs.start(rt, msg, madlibs_ask.theme)
             if made:
                 await _record_bot_turn(rt, cfg, msg.chat.id, made)
             return

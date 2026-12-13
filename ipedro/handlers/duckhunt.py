@@ -13,6 +13,7 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import BufferedInputFile, Message
 
+from ipedro import madlibs
 from ipedro.bot_messages import track
 from ipedro.duckhunt.captcha_gen import make_captcha
 from ipedro.duckhunt.captcha_gen import matches as captcha_matches
@@ -771,7 +772,8 @@ def build_router(rt: Runtime) -> Router:
                 disable_notification=True,
             )
 
-    @r.message(F.text.lower().in_({"bang", "ignore"}))
+    # (Not when it is the answer to a Mad Libs question: "bang" is a fine word.)
+    @r.message(F.text.lower().in_({"bang", "ignore"}), ~F.func(madlibs.wants))
     async def bang_or_ignore(msg: Message) -> None:
         cfg = await get_or_create_chat_config(rt, msg)
         if not cfg.duckhunt_enabled or not msg.from_user:
@@ -852,7 +854,7 @@ def build_router(rt: Runtime) -> Router:
                 duck_id=getattr(shot_at, "id", None),
             )
 
-    @r.message(F.text.lower() == "bef")
+    @r.message(F.text.lower() == "bef", ~F.func(madlibs.wants))
     async def bef_action(msg: Message) -> None:
         cfg = await get_or_create_chat_config(rt, msg)
         if not cfg.duckhunt_enabled or not msg.from_user:
