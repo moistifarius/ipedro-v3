@@ -141,12 +141,14 @@ def _clean_story(text: str) -> str:
 # Telegram links on a short or unusual ending, which the relay's list leaves
 # alone unless a path follows. Initials ("U.S.A.", "e.g.") and numbers ("3.5")
 # have single letters or digits after the dot, so they pass.
-_DOTTED = re.compile(r"\w[\w-]*\.[^\W\d_]{2,}")
+_DOTTED = re.compile(r"\w[\w-]*\.(?P<tld>[^\W\d_]{2,})")
 # Four numbers with dots ("8.8.8.8", with or without a port or path): an
-# address, which Telegram links. Three ("1.2.3", a version) or two ("3.5") are not.
-_IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
-# "#pirates" and "$TSLA" open a search. "#1" and "$5" do not.
-_TAGS = re.compile(r"#\w*[^\W\d_]|\$(?:1INCH|[A-Z]{1,8})")
+# address, which Telegram links. Three ("1.2.3", a version), five or a longer
+# first number ("2024.12.13.5") are not.
+_IPV4 = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\d|\.\d)")
+# "#pirates" and "$TSLA" open a search. "#1" and "$5" do not, and neither does
+# one after a letter or digit ("C#m", "A$AP"): see _tagged.
+_TAGS = re.compile(r"#[\w\u00b7\u200c\u0d80-\u0dff]*[^\W\d_]|\$(?:1INCH|[A-Z]{1,8})")
 # "/ban", "/1", "/a": a tappable command is a slash and one name character
 # (the relay's rule wants two letters, which leaves "/1" and "/a" alone).
 _COMMAND_RE = re.compile(r"(?<![\w/])/[A-Za-z0-9_]")
@@ -160,7 +162,8 @@ _URL_PUNCT = frozenset({0x200C, 0x200D, *range(0x2010, 0x2016)})
 
 def _spelled(text: str) -> str:
     """`text` with every character that can sit in a domain name read as a
-    letter, so the link patterns see what Telegram sees."""
+    letter, so the link patterns see what Telegram sees. (Same length, one
+    character for one.)"""
     return "".join(
         "a" if (
             ch == "~" or (
@@ -173,17 +176,47 @@ def _spelled(text: str) -> str:
     )
 
 
+def _dotted(flat: str, spelled: str) -> bool:
+    """A name, a dot, and an ending of letters (or the marks that go with
+    them). Emoji and dashes after the dot are no ending ("yes.\U0001F602")."""
+    for m in _DOTTED.finditer(spelled):
+        a, b = m.span("tld")
+        if all(c.isalpha() or unicodedata.category(c)[0] == "M" or c in _JOINERS
+               for c in flat[a:b]):
+            return True
+    return False
+
+
+def _hashtag_letter(ch: str) -> bool:
+    return ch.isalpha() or ch.isdecimal() or ch in "_\u00b7\u200c" or 0xD80 <= ord(ch) <= 0xDFF
+
+
+def _tagged(text: str) -> bool:
+    """A hashtag or cashtag: not one that follows a letter, digit or "_"
+    ("C#m", "A$AP"), which Telegram leaves alone. `text` keeps the joiners:
+    a joiner after a letter ends that letter's hold on the "#"."""
+    for m in _TAGS.finditer(text):
+        i = m.start()
+        if i == 0 or not _hashtag_letter(text[i - 1]):
+            return True
+    return False
+
+
 def _junk(text: str) -> bool:
     """True when `text` has something Telegram would turn into a link, a
-    mention, a search or a tappable command (the relay's link rule and a
-    stricter one for a domain), with nothing invisible or accented in between
-    to hide it."""
-    flat = _strip_hidden(text)
-    spelled = _spelled(flat)
-    return bool(
-        "@" in flat or _LINK_RE.search(spelled) or _DOTTED.search(spelled)
-        or _COMMAND_RE.search(flat) or _IPV4.search(flat) or _TAGS.search(flat)
-    )
+    mention, a search or a tappable command (the relay's link rule and
+    stricter ones), with nothing invisible or accented in between to hide it.
+    Read twice: without the zero-width joiners (they are no letters of a
+    name, but can separate one) and with them (they ARE what Telegram sees)."""
+    kept = _strip_hidden(text, joiners=True)
+    for flat in (_strip_hidden(text), kept):
+        spelled = _spelled(flat)
+        if (
+            "@" in flat or _LINK_RE.search(spelled) or _dotted(flat, spelled)
+            or _COMMAND_RE.search(flat) or _IPV4.search(flat)
+        ):
+            return True
+    return _tagged(kept)
 
 
 def _esc(text: str) -> str:
@@ -242,7 +275,9 @@ def clean_template(title: object, blanks: object, story: object) -> Template | N
     parts.append(story[last:])
     if any("{" in p or "}" in p for p in parts):
         return None                  # a marker that didn't parse would be printed as is
-    if _GLUED.search(_MARK.sub("}", story)):
+    if _GLUED.search(_MARK.sub("}", story)) or _GLUED.search(
+        _MARK.sub("}", _strip_hidden(story)),
+    ):
         return None
     if any(not 0 <= i < len(labels) or not labels[i] for i in seq):
         return None
@@ -407,7 +442,11 @@ def clean_word(text: str | None) -> str | None:
     if not any(c.isalnum() or unicodedata.category(c).startswith("S") for c in flat):
         return None
     word = _SPACE.sub(" ", word.replace("&", " and ")).strip()
-    if not word or len(word) > MAX_WORD or word.startswith("/") or _junk(word):
+    if not word or len(word) > MAX_WORD or word.startswith("/"):
+        return None
+    # ("a" + word: a word that is only an ending, ".com", completes a name the
+    # story put in front of it.)
+    if _junk(word) or _junk("a" + word):
         return None
     return word
 
@@ -776,8 +815,8 @@ _VERB = (
     r"(?:play|start|do|run|have|host|begin|try|make|give\s+(?:us|me)|get)"
 )
 _NOISE = (
-    r"(?:us|me|a|an|one|some|another|the|new|quick|round|rounds|game|of|fun|silly|"
-    r"little|good|big)"
+    r"(?:us|me|a|an|one|some|more|another|the|new|quick|round|rounds|game|of|fun|"
+    r"silly|little|good|big)"
 )
 _MADLIBS = r"mad[\s\-]*libs?(?![\w'’])"
 
@@ -797,7 +836,7 @@ _BARE_REST = re.compile(r"\W*(?:time|please|pls|plz|now|anyone|\?)?\W*", re.IGNO
 # are no theme.
 _THEME = re.compile(
     r"\s*(?:(?:about|on|with|themed|theme|called|based\s+on|set\s+in|where|"
-    r"featuring|using|around|involving)\b|[:\-–—](?=\s*(?:[^\W_]{2}|[^\W_]\s)))\s*(?P<t>\S.*)",
+    r"featuring|using|around|involving)\b|[:\-–—](?=[\W_]*[^\W_][\W_]*[^\W_]))\s*(?P<t>\S.*)",
     re.IGNORECASE | re.DOTALL,
 )
 _NOT_A_THEME = re.compile(
@@ -806,18 +845,33 @@ _NOT_A_THEME = re.compile(
     re.IGNORECASE,
 )
 # Something said about when, or whether, rather than a request: "can we play
-# mad libs tomorrow", "do mad libs ever get old", "on friday". It does not
-# start with the colon or dash that introduces a theme, so ": once upon a time"
-# is a theme.
-_WHEN = (
-    r"(?:later|tomorrow|tonight|sometime|someday|soon|next|when|whenever|if|"
-    r"once(?!\s+more\b)|after|before|until|till|maybe|ever|during|"
+# mad libs tomorrow", "do mad libs ever get old", "on friday". Words that can
+# also start a theme ("after the apocalypse", "once upon a time", "next level
+# gaming") count only when no colon or dash introduced them; the ones that are
+# always a time count anywhere.
+_DAY = (
+    r"(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|"
+    r"fri(?:day)?|sat(?:urday)?|sun(?:day)?)s?"
+)
+_TIME_NOUN = (
+    r"(?:(?:few|couple(?:\s+of)?)\s+)?(?:sec|second|min|minute|hour|day|week|month|"
+    r"bit|while|moment)s?"
+)
+_NUMBER = r"(?:an?|\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
+_ALWAYS_A_TIME = (
+    r"(?:later|tomorrow|tonight|sometime|someday|soon|"
     r"at\s+(?:noon|midnight|lunch|dinner)|"
-    r"(?:on|by|this|next|every)\s+(?:mon|tue|wed|thu|fri|sat|sun)\w*|"
-    r"(?:in|over|for|during|by)\s+(?:an?|\d+|the\s+(?:weekend|morning|evening|afternoon))\b|"
+    rf"(?:on|by|this|next|every)\s+{_DAY}|"
+    rf"(?:in|over|by)\s+{_NUMBER}\s+{_TIME_NOUN}|"
+    r"(?:in|over|for|during|by)\s+the\s+(?:weekend|morning|evening|afternoon)|"
     r"this\s+(?:weekend|evening|week|afternoon|morning))"
 )
-_DEFERRAL = re.compile(rf"[^\w:\-–—]*(?:{_WHEN}(?![\w'’])|at\s+\d)", re.IGNORECASE)
+_MAYBE_A_THEME = r"(?:next|when|whenever|if|once(?!\s+more\b)|after|before|until|till|maybe|ever|during)"
+_DEFERRAL = re.compile(
+    rf"(?:\W*(?:{_ALWAYS_A_TIME}(?![\w'’])|at\s+\d)"
+    rf"|[^\w:\-–—]*{_MAYBE_A_THEME}(?![\w'’]))",
+    re.IGNORECASE,
+)
 _DEFERRED_AT_THE_END = re.compile(
     r"\b(?:tomorrow|tonight|later|sometime|someday)\W*$", re.IGNORECASE,
 )
@@ -843,8 +897,10 @@ def detect_ask(text: str | None, *, names: str | None = None) -> MadlibsAsk | No
     if m is None:
         return None
     rest = text[m.end():m.end() + 400]
-    rest = _GAME_WORD.sub("", rest, count=1)   # "a mad libs game about pirates"
-    rest = _AGAIN.sub("", rest, count=1)       # "mad libs again about pirates"
+    for lead in (_GAME_WORD, _AGAIN):          # "a mad libs game again about pirates"
+        word = lead.match(rest)
+        if word:
+            rest = rest[word.end():]
     if m.group("verb") is None:
         # No verb: "mad libs", "mad libs time", "dale mad libs please", on
         # its own. Anything more is a remark about them, not a request.

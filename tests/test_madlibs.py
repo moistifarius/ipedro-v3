@@ -1353,11 +1353,11 @@ def test_a_blank_next_to_ordinary_punctuation_is_fine(story):
 
 
 def test_a_name_with_a_joiner_in_it_keeps_its_joiner_but_cannot_hide_a_link_with_one():
-    flag = "\U0001F3F4‍☠️"
+    flag = "\U0001F3F4\u200d☠\ufe0f"
     t = madlibs.clean_template(flag + " Rovers", [f"{flag} noun", "b", "c", "d"], "{1} {2} {3} {4}")
     assert t is not None and flag in t.title and flag in t.blanks[0]
-    assert madlibs.clean_template("T", list("abcd"), "{1} {2} {3} {4} evil.‍com") is None
-    assert madlibs.clean_template("T", ["a", "b", "ev‍il@x", "d"], "{1} {2} {3} {4}") is None
+    assert madlibs.clean_template("T", list("abcd"), "{1} {2} {3} {4} evil.\u200dcom") is None
+    assert madlibs.clean_template("T", ["a", "b", "ev\u200dil@x", "d"], "{1} {2} {3} {4}") is None
 
 
 @pytest.mark.parametrize("text, theme", [
@@ -1453,10 +1453,10 @@ async def test_a_cat_mention_with_no_ask_is_still_a_cat_fact(monkeypatch):
 
 @pytest.mark.parametrize("text", [
     # a mark, variation selector, emoji or symbol next to the dot (Telegram counts them as domain letters)
-    "free-robux️.com", "examplé.com", "example͏.com", "\U0001F600.ws",
-    "fun\U0001F389.com", "evil™.ws", "exámple.com", "नमस्ते.com",
+    "free-robux\ufe0f.com", "example\u0301.com", "example\u034f.com", "\U0001F600.ws",
+    "fun\U0001F389.com", "evil™.ws", "exámple.com", "नमस\u094dत\u0947.com",
     # an ending made of vowel signs
-    "evil.भारत", "evil.नेट", "x.ලංකා",
+    "evil.भ\u093eरत", "evil.न\u0947ट", "x.ල\u0d82ක\u0dcf",
     # an address, with a port or a path
     "8.8.8.8", "127.0.0.1:80", "1.2.3.4/x", "192.168.1.1:8080/admin", "go 10.0.0.1 now",
     # a search
@@ -1615,7 +1615,7 @@ async def test_a_command_sent_as_a_photo_caption_is_read():
     "play mad libs " + "again " * 3000, "play mad libs " + "on " * 3000 + "friday",
     "play mad libs " + "tomorrow " * 3000, "play mad libs: " + "x" * 100_000,
     "let's all " * 2000 + "play mad libs", "can we " * 2000 + "play mad libs",
-    "play a fun " * 2000 + "mad libs", "play mad libs " + "́" * 100_000,
+    "play a fun " * 2000 + "mad libs", "play mad libs " + "\u0301" * 100_000,
 ])
 def test_the_wider_asks_are_still_a_blink_to_read(text):
     t0 = time.perf_counter()
@@ -1624,7 +1624,7 @@ def test_the_wider_asks_are_still_a_blink_to_read(text):
 
 
 @pytest.mark.parametrize("word", [
-    "a.b" * 20_000, ("́" * 10) * 5000 + ".com", "1." * 50_000, "#" * 100_000,
+    "a.b" * 20_000, ("\u0301" * 10) * 5000 + ".com", "1." * 50_000, "#" * 100_000,
     "$" * 100_000, "\U0001F600" * 50_000 + ".ws", "/" * 100_000, ("a" * 30 + ".") * 3000,
 ])
 def test_a_hostile_word_is_still_a_blink_to_check(word):
@@ -1632,3 +1632,135 @@ def test_a_hostile_word_is_still_a_blink_to_check(word):
     madlibs.clean_word(word)
     madlibs.clean_template(word, list("abcd"), "{1} {2} {3} {4} " + word[:1400])
     assert time.perf_counter() - t0 < 0.5
+
+
+# ── what the third review found ──────────────────────────────────────────────
+
+@pytest.mark.parametrize("text", [
+    # a zero-width joiner is no letter of a name, and it does not stop a slash being a command
+    "x\u200c/memory_wipe", "a\u200d/start", "1\u200c/ban", "é\u200c/ban",
+    # a label of nothing but joiners before a dot
+    "\u200c.com", "a.\u200d.com", "\u200d.ws", "\u200c.to/x",
+    # hashtags spelled with a middle dot or Sinhala signs
+    "#\u00b7tag", "#1\u00b7a", "#\u0dcatag", "#\u0d81tag",
+])
+def test_the_round_three_ways_round_the_link_filter_are_closed(text):
+    assert madlibs.clean_word(text) is None
+    assert madlibs.clean_template("T", ["a", text, "c", "d"], "{1} {2} {3} {4}") is None
+    assert madlibs.clean_template(text, list("abcd"), "{1} {2} {3} {4}") is None
+    if "." in text or "/" in text or "#" in text:
+        assert madlibs.clean_template("T", list("abcd"), "{1} {2} {3} {4} " + text) is None
+
+
+@pytest.mark.parametrize("word", [".com", ".ws", ".org", ".co", ".to/x", "\u2014.com", "~.com"])
+def test_an_ending_on_its_own_is_not_a_word(word):
+    """It would complete the name the story put in front of it ("A {1}-{2}")."""
+    assert madlibs.clean_word(word) is None
+
+
+@pytest.mark.parametrize("story", [
+    "Visit {1}\u200c.com with {2} {3} {4}",            # a joiner between a blank and a dot
+    "Visit {1}\u200d/{2} with {3} {4}",
+    "We love #\u200c{1} and {2} {3} {4}",              # ...or a hashtag mark and a blank
+    "{1}\u200c{2} {3} {4}",                            # ...or between two blanks
+])
+def test_a_joiner_cannot_unglue_a_blank_from_what_it_would_complete(story):
+    assert madlibs.clean_template("T", list("abcd"), story) is None
+
+
+@pytest.mark.parametrize("word", [
+    "C#m", "F#minor", "a#b", "A$AP Rocky", "2024.12.13.5", "1.2.3.4.5",
+    "yes.\U0001F602\U0001F602", "wow.\U0001F525\U0001F525", "ok.\U0001F44D\U0001F44D",
+    "end.—Then", "end.–then",
+    "Persian می\u200cخواهم",
+])
+def test_things_that_only_look_like_a_link_or_a_tag_are_words(word):
+    assert madlibs.clean_word(word) == word
+
+
+def test_a_hashtag_after_a_joiner_is_still_a_hashtag():
+    """Only a letter, digit or "_" in front of the "#" stops it from being one."""
+    assert madlibs.clean_word("a\u200d#tag") is None
+    assert madlibs.clean_word("a\u200d$USD") is None
+    assert madlibs.clean_word("a #tag") is None
+
+
+@pytest.mark.parametrize("text, theme", [
+    ("dale play mad libs about game of thrones", "game of thrones"),
+    ("dale play mad libs about the hunger games", "the hunger games"),
+    ("dale play mad libs about squid game", "squid game"),
+    ("dale play mad libs about the playground", "the playground"),
+    ("dale play mad libs about running around the house", "running around the house"),
+    ("dale play mad libs about the endgame", "the endgame"),
+    ("dale play mad libs about the final round", "the final round"),
+    ("dale play mad libs about a man who tries again", "a man who tries again"),
+    ("dale let's play mad libs around the world", "the world"),
+    ("dale play mad libs with a ground squirrel", "a ground squirrel"),
+    ("dale play mad libs on monkeys", "monkeys"),
+    ("dale play mad libs on money", "money"),
+    ("dale play mad libs on friends", "friends"),
+    ("dale play mad libs on weddings", "weddings"),
+    ("dale play mad libs on saturn", "saturn"),
+    ("dale play mad libs about sunshine", "sunshine"),
+    ("dale play mad libs for a bit", ""),
+    ("dale play mad libs for a laugh", ""),
+    ("dale play mad libs for 5 min", ""),
+    ("dale play mad libs in a haunted house", ""),
+    ("dale play mad libs by a campfire", ""),
+    ('dale play mad libs: "pirates in space"', "pirates in space"),
+    ("dale play mad libs: D&D", "D&D"),
+    ("dale play mad libs: \U0001F383 halloween", "halloween"),
+    ("dale play mad libs: ¿pirates?", "pirates"),
+    ("dale play mad libs: (the office)", "the office"),
+    ("dale play mad libs :-D", ""),
+    ("dale play mad libs :P", ""),
+    ("dale play mad libs :)", ""),
+    ("dale play mad libs about pirates!!", "pirates"),
+    ("dale play mad libs: - cats", "cats"),
+    ("dale play one more mad libs", ""),
+    ("dale do one more round of mad libs", ""),
+    ("dale play more mad libs", ""),
+    ("dale let's play some more mad libs", ""),
+])
+def test_themes_the_third_review_found_mangled_or_refused(text, theme):
+    found = madlibs.detect_ask(text)
+    assert found is not None and found.theme == theme
+
+
+@pytest.mark.parametrize("text", [
+    "dale can we play mad libs - tonight at 8?",
+    "dale let's play mad libs: tomorrow at 5",
+    "dale play mad libs - this weekend",
+    "dale play mad libs - at 8",
+    "dale play mad libs - sometime this week",
+    "dale play mad libs in two hours",
+    "dale play mad libs in a few hours",
+    "dale play mad libs in a bit",
+    "dale play mad libs in a while",
+    "dale play mad libs every sunday",
+    "dale play mad libs on fridays",
+])
+def test_a_time_after_a_colon_or_dash_or_in_words_is_no_request(text):
+    assert madlibs.detect_ask(text) is None
+
+
+@pytest.mark.parametrize("text", [
+    "play mad libs " + "about game " * 3000, "play mad libs " + "game " * 3000,
+    "play mad libs " + "again " * 3000 + "about x", "play mad libs: " + "- " * 50_000 + "x",
+    "play mad libs " + "in a " * 3000 + "hour", "play mad libs " + ":" * 100_000,
+    "play mad libs: " + "\U0001F383" * 50_000, "play mad libs " + "on mon" * 30_000,
+])
+def test_the_third_round_asks_are_a_blink_to_read(text):
+    t0 = time.perf_counter()
+    madlibs.detect_ask(text)
+    assert time.perf_counter() - t0 < 0.2
+
+
+def test_the_link_check_is_a_blink_even_on_a_long_hostile_word():
+    nasty = ["\u200c" * 50_000 + ".com", "#" + "\u00b7" * 50_000, ("a\u200c" * 25_000) + "/x",
+             "a#" * 50_000, "$" + "A" * 50_000, "1." * 50_000 + "1", ("\U0001F600." * 20_000)]
+    t0 = time.perf_counter()
+    for word in nasty:
+        madlibs.clean_word(word)
+        madlibs.clean_template("T", list("abcd"), "{1} {2} {3} {4} " + word[:1400])
+    assert time.perf_counter() - t0 < 1.0
