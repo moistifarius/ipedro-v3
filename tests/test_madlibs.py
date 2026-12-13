@@ -316,7 +316,7 @@ def test_a_word_is_one_clean_line(text, word):
     "/start", "/madlibs stop", "/1", "//", "/", "@someone", "hey @someone", "http://example.com/x",
     "https://t.me/x", "www.thing.example", "example.com", "t.me/foo",
     "telegram.me/x", "!!!", "...", "-", "\u200b", "<>&",
-    "<b>bold</b>", "x > y", "<3", "a<b",
+    "<b>bold</b>", "x > y", "<3", "a<b", "/ x", "evil~.com", "evil~.ws",
     "youtu.be/dQw4w9WgXcQ", "telegram.dog/joinchat/AAAA", "paypal-login.top",
     "evil.shop/x", "example.fr", "a.to/b", "free-robux.us", "tg://resolve?domain=x",
     "mailto:a", "x /start", "evil.\u200dcom", "evil\u200c.com", "\u3164", "\u2800",
