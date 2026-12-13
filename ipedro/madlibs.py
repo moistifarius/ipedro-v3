@@ -47,7 +47,7 @@ from ipedro.bot_messages import track
 from ipedro.handlers.common import over_limit
 from ipedro.identity import DALE
 from ipedro.prompts import MADLIBS_PROMPT
-from ipedro.relay import _COMMAND_RE, _LINK_RE
+from ipedro.relay import _LINK_RE
 from ipedro.runtime import Runtime
 
 log = logging.getLogger(__name__)
@@ -73,8 +73,8 @@ COOKING = "Hang on, one second."
 STOPPED = "Okay, no Mad Libs."
 NOT_YOURS = "Only whoever started it (or an admin) can stop the game."
 BAD_WORD = (
-    "One short word or phrase, please (up to 40 characters; no links, @names "
-    "or < >). Try again, or /madlibs stop."
+    "One short word or phrase, please (up to 40 characters; no links, "
+    "usernames or < >). Try again, or /madlibs stop."
 )
 NO_REPLY_SENT = "Couldn't start it here: Telegram wouldn't take my message."
 HOWTO = (
@@ -142,16 +142,47 @@ def _clean_story(text: str) -> str:
 # alone unless a path follows. Initials ("U.S.A.", "e.g.") and numbers ("3.5")
 # have single letters or digits after the dot, so they pass.
 _DOTTED = re.compile(r"\w[\w-]*\.[^\W\d_]{2,}")
+# Four numbers with dots ("8.8.8.8", with or without a port or path): an
+# address, which Telegram links. Three ("1.2.3", a version) or two ("3.5") are not.
+_IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
+# "#pirates" and "$TSLA" open a search. "#1" and "$5" do not.
+_TAGS = re.compile(r"#\w*[^\W\d_]|\$(?:1INCH|[A-Z]{1,8})")
+# "/ban", "/1", "/a": a tappable command is a slash and one name character
+# (the relay's rule wants two letters, which leaves "/1" and "/a" alone).
+_COMMAND_RE = re.compile(r"(?<![\w/])/[A-Za-z0-9_]")
+# What Telegram counts as part of a domain name besides letters and digits and
+# "-": every character from U+00C0 up that is not a space or ordinary
+# punctuation (accents, combining marks, variation selectors, emoji, symbols,
+# the vowel signs of Indic scripts). A link can be spelled with any of them
+# ("evil\u0301.com", "\U0001F600.ws", "evil.\u092d\u093e\u0930\u0924").
+_URL_PUNCT = frozenset({0x200C, 0x200D, *range(0x2010, 0x2016)})
+
+
+def _spelled(text: str) -> str:
+    """`text` with every character that can sit in a domain name read as a
+    letter, so the link patterns see what Telegram sees."""
+    return "".join(
+        "a" if (
+            ch == "~" or (
+                ord(ch) >= 0xC0 and not ch.isalnum()
+                and (not 0x2000 <= ord(ch) <= 0x206F or ord(ch) in _URL_PUNCT)
+                and unicodedata.category(ch)[0] != "Z"
+            )
+        ) else ch
+        for ch in text
+    )
 
 
 def _junk(text: str) -> bool:
     """True when `text` has something Telegram would turn into a link, a
-    mention or a tappable command (the relay's checks, and a stricter one for
-    a domain), with nothing invisible in between to hide it."""
+    mention, a search or a tappable command (the relay's link rule and a
+    stricter one for a domain), with nothing invisible or accented in between
+    to hide it."""
     flat = _strip_hidden(text)
+    spelled = _spelled(flat)
     return bool(
-        "@" in flat or _LINK_RE.search(flat) or _COMMAND_RE.search(flat)
-        or _DOTTED.search(flat)
+        "@" in flat or _LINK_RE.search(spelled) or _DOTTED.search(spelled)
+        or _COMMAND_RE.search(flat) or _IPV4.search(flat) or _TAGS.search(flat)
     )
 
 
@@ -176,11 +207,12 @@ class Template:
 
 
 _MARK = re.compile(r"\{(\d{1,3})\}")
-# A blank stuck to a dot, slash, colon, @, a letter or another blank: players'
-# words could be glued into a link ("{1}.{2}", "www.{1}", "{1}/{2}", "{1}me") or
-# run together ("{1}{2}"). A blank is a whole word. Every marker is read as "}"
-# so the pattern needs no digits; "{1}." at the end of a sentence is fine.
-_GLUED = re.compile(r"\}[./:@\\][\w}]|\}[\w}]|[\w./:@\\]\}")
+# A blank stuck to a dot, slash, colon, @, #, a letter or another blank:
+# players' words could be glued into a link ("{1}.{2}", "www.{1}", "{1}/{2}",
+# "{1}://", "{1}me"), a hashtag ("#{1}") or run together ("{1}{2}"). A blank is
+# a whole word. Every marker is read as "}" so the pattern needs no digits;
+# "{1}." at the end of a sentence is fine.
+_GLUED = re.compile(r"\}[./:@\\][\w}]|\}:/|\}[\w}]|[\w./:@\\#]\}")
 
 
 def clean_template(title: object, blanks: object, story: object) -> Template | None:
@@ -529,17 +561,20 @@ async def _reask(msg: Message, game: Game) -> str | None:
         return await _say(msg, COOKING)
     private = _private(msg)
     ask = "A game's already going. " + _question(game, first=False, private=private)
-    seen = (game.prompt_id, len(game.words))
+    seen = len(game.words)
     sent = await _send(msg, ask, _unmark(ask), force=private)
     if sent is None:
         return None
     asked = getattr(sent, "message_id", None)
-    if _GAMES.get(game.chat_id) is game and (game.prompt_id, len(game.words)) == seen:
-        game.nudge_ids.add(game.prompt_id)     # the old one still counts, if it's there
+    if _GAMES.get(game.chat_id) is game and len(game.words) == seen:
+        # The newest one is the one to answer; the ones before it (another
+        # re-ask went out at the same time, or the original) still count.
+        if game.prompt_id is not None:
+            game.nudge_ids.add(game.prompt_id)
         game.prompt_id = asked
         game.touched = _now()
     elif asked is not None:
-        game.old_prompts.add(asked)            # the game moved on while it went out
+        game.old_prompts.add(asked)            # a word was taken while it went out
     return None
 
 
@@ -634,10 +669,18 @@ async def stop(rt: Runtime, msg: Message) -> str | None:
 
 
 _STOP_WORDS = re.compile(
-    r"\W*(?:stop|cancel|end|quit|abort)(?:\s+(?:it|the\s+game|game|mad\s*libs))?\W*",
+    r"\W*(?:(?:please|pls)\s+)?(?:stop|cancel|end|quit|abort)"
+    r"(?:\s+(?:it|that|this|the\s+game|game|(?:the\s+)?mad\s*libs|playing|now|please|pls))*\W*",
     re.IGNORECASE,
 )
-_HELP_WORDS = re.compile(r"\W*(?:help|rules|how|how\s+to|usage|\?)\W*", re.IGNORECASE)
+_HELP_WORDS = re.compile(
+    r"\W*(?:(?:please|pls)\s+)?(?:"
+    r"help(?:\s+(?:me|please|pls))*|rules(?:\s+(?:please|pls))?|usage"
+    r"|how(?:\s+(?:to|do\s+(?:i|you|we)|does\s+(?:it|this)))?(?:\s+(?:play|work))?"
+    r"|what\s+is\s+(?:this|it|mad\s*libs)"
+    r")\W*|\W*\?\W*",
+    re.IGNORECASE,
+)
 
 
 async def run_command(rt: Runtime, msg: Message, args: str) -> str | None:
@@ -725,19 +768,24 @@ async def handle(rt: Runtime, msg: Message, typed: str) -> str | None:
 _WANT = (
     r"(?:(?:can|could|shall|may|should)\s+(?:we|i|us)"
     r"|(?:do\s+(?:you|u)\s+|you\s+|we\s+|i\s+)?(?:wanna|want\s+to)"
+    r"|(?:i|we)['’]d\s+like\s+to"
     r"|(?:how|what)\s+about(?:\s+we)?)"
 )
+_ADVERBS = r"(?:(?:all|please|pls|just|maybe|really)\s++){0,2}+"
 _VERB = (
     r"(?:play|start|do|run|have|host|begin|try|make|give\s+(?:us|me)|get)"
 )
-_NOISE = r"(?:us|me|a|an|one|some|another|the|new|quick|round|rounds|game|of)"
+_NOISE = (
+    r"(?:us|me|a|an|one|some|another|the|new|quick|round|rounds|game|of|fun|silly|"
+    r"little|good|big)"
+)
 _MADLIBS = r"mad[\s\-]*libs?(?![\w'’])"
 
 
 @functools.lru_cache(maxsize=32)
 def _ask_re(names: str) -> re.Pattern:
     return re.compile(
-        rf"^\W*{poll_maker.lead_in(names)}(?:{_WANT}\s++)?"
+        rf"^\W*{poll_maker.lead_in(names)}(?:{_WANT}\s++)?{_ADVERBS}"
         rf"(?:(?P<verb>{_VERB})\s++(?:{_NOISE}\s++){{0,4}}+)?(?P<kw>{_MADLIBS})",
         re.IGNORECASE,
     )
@@ -749,17 +797,32 @@ _BARE_REST = re.compile(r"\W*(?:time|please|pls|plz|now|anyone|\?)?\W*", re.IGNO
 # are no theme.
 _THEME = re.compile(
     r"\s*(?:(?:about|on|with|themed|theme|called|based\s+on|set\s+in|where|"
-    r"featuring|using|around|involving)\b|[:\-–—])\s*(?P<t>\S.*)",
+    r"featuring|using|around|involving)\b|[:\-–—](?=\s*(?:[^\W_]{2}|[^\W_]\s)))\s*(?P<t>\S.*)",
     re.IGNORECASE | re.DOTALL,
 )
-# Something said about when, or whether, rather than a request: "can we play
-# mad libs tomorrow", "do mad libs ever get old".
-_DEFERRAL = re.compile(
-    r"\W*(?:(?:later|tomorrow|tonight|sometime|someday|soon|next|when|whenever|if|once|"
-    r"after|before|until|till|maybe|ever|again|"
-    r"this\s+(?:weekend|evening|week|afternoon|morning))\b|at\s+\d)",
+_NOT_A_THEME = re.compile(
+    r"(?:everyone|everybody|anyone|together|us|me|you|guys|y['’]?all|now|here|"
+    r"tonight|please|pls|lol|lmao|haha|thanks|thx)\W*",
     re.IGNORECASE,
 )
+# Something said about when, or whether, rather than a request: "can we play
+# mad libs tomorrow", "do mad libs ever get old", "on friday". It does not
+# start with the colon or dash that introduces a theme, so ": once upon a time"
+# is a theme.
+_WHEN = (
+    r"(?:later|tomorrow|tonight|sometime|someday|soon|next|when|whenever|if|"
+    r"once(?!\s+more\b)|after|before|until|till|maybe|ever|during|"
+    r"at\s+(?:noon|midnight|lunch|dinner)|"
+    r"(?:on|by|this|next|every)\s+(?:mon|tue|wed|thu|fri|sat|sun)\w*|"
+    r"(?:in|over|for|during|by)\s+(?:an?|\d+|the\s+(?:weekend|morning|evening|afternoon))\b|"
+    r"this\s+(?:weekend|evening|week|afternoon|morning))"
+)
+_DEFERRAL = re.compile(rf"[^\w:\-–—]*(?:{_WHEN}(?![\w'’])|at\s+\d)", re.IGNORECASE)
+_DEFERRED_AT_THE_END = re.compile(
+    r"\b(?:tomorrow|tonight|later|sometime|someday)\W*$", re.IGNORECASE,
+)
+_GAME_WORD = re.compile(r"\s*(?:games?|rounds?)\b", re.IGNORECASE)
+_AGAIN = re.compile(r"\s*(?:again|once\s+more|one\s+more\s+time)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -780,13 +843,15 @@ def detect_ask(text: str | None, *, names: str | None = None) -> MadlibsAsk | No
     if m is None:
         return None
     rest = text[m.end():m.end() + 400]
+    rest = _GAME_WORD.sub("", rest, count=1)   # "a mad libs game about pirates"
+    rest = _AGAIN.sub("", rest, count=1)       # "mad libs again about pirates"
     if m.group("verb") is None:
         # No verb: "mad libs", "mad libs time", "dale mad libs please", on
         # its own. Anything more is a remark about them, not a request.
         if len(rest) > 40 or _BARE_REST.fullmatch(rest) is None:
             return None
         return MadlibsAsk(theme="")
-    if _DEFERRAL.match(rest):
+    if _DEFERRAL.match(rest) or _DEFERRED_AT_THE_END.search(rest[:200]):
         return None
     found = _THEME.match(rest)
     if found is None:
@@ -794,4 +859,6 @@ def detect_ask(text: str | None, *, names: str | None = None) -> MadlibsAsk | No
     theme = poll_maker.polite_re(names).sub(" ", found.group("t"))
     theme = _SPACE.sub(" ", theme).strip()
     theme = re.sub(r"^\W+", "", re.sub(r"^\W+", "", theme)[::-1])[::-1]
+    if _NOT_A_THEME.fullmatch(theme):
+        theme = ""
     return MadlibsAsk(theme=theme[:MAX_THEME])

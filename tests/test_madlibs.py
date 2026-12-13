@@ -1447,3 +1447,188 @@ async def test_a_cat_mention_with_no_ask_is_still_a_cat_fact(monkeypatch):
     await _chat_handler(rt)(room.say("dale i love my cat"))
     assert not madlibs._GAMES
     assert rt.openai.cheap_completion.await_args.args[0] == prompts.CAT_FACT_PROMPT
+
+
+# ── what the second review found ─────────────────────────────────────────────
+
+@pytest.mark.parametrize("text", [
+    # a mark, variation selector, emoji or symbol next to the dot (Telegram counts them as domain letters)
+    "free-robux️.com", "examplé.com", "example͏.com", "\U0001F600.ws",
+    "fun\U0001F389.com", "evil™.ws", "exámple.com", "नमस्ते.com",
+    # an ending made of vowel signs
+    "evil.भारत", "evil.नेट", "x.ලංකා",
+    # an address, with a port or a path
+    "8.8.8.8", "127.0.0.1:80", "1.2.3.4/x", "192.168.1.1:8080/admin", "go 10.0.0.1 now",
+    # a search
+    "#pirates", "#1winner", "$TSLA", "$BTC", "buy $GME", "go #fun",
+    # a command of one character, or one that starts with a digit
+    "go /1", "(/a)", "x /2fa", "see /9gag", "a /b",
+])
+def test_the_ways_round_the_link_filter_that_a_review_found_are_closed(text):
+    assert madlibs.clean_word(text) is None
+    assert madlibs.clean_template(text, list("abcd"), "{1} {2} {3} {4}") is None
+    assert madlibs.clean_template("T", ["a", text, "c", "d"], "{1} {2} {3} {4}") is None
+    assert madlibs.clean_template("T", list("abcd"), "{1} {2} {3} {4} " + text) is None
+
+
+@pytest.mark.parametrize("word", [
+    "$5", "#1", "3.5", "1.2.3", "10.5 kg", "12.30", "v1.2.3", "Mr. Smith", "U.S.A.", "e.g.",
+    "café", "naïve", "24/7", "1/2", "and/or", "\U0001F355 pizza", "fish.", "wow...", "5%",
+])
+def test_ordinary_words_that_look_a_little_like_those_still_pass(word):
+    assert madlibs.clean_word(word) == word
+
+
+@pytest.mark.parametrize("story", [
+    "Open {1}://resolve?domain=evilbot with {2} {3} {4}",     # a word supplies the scheme
+    "We love #{1} and {2} {3} {4}",                            # a word becomes a hashtag
+])
+def test_a_blank_cannot_turn_a_word_into_a_scheme_or_a_hashtag(story):
+    assert madlibs.clean_template("T", list("abcd"), story) is None
+
+
+@pytest.mark.parametrize("story", [
+    "She said {1}. Then {2}! {3}? {4}.",
+    "It cost ${1} for {2} {3} {4}",
+])
+def test_the_blanks_that_end_a_sentence_or_follow_a_dollar_sign_are_still_fine(story):
+    assert madlibs.clean_template("T", list("abcd"), story) is not None
+
+
+def test_the_refusal_message_does_not_itself_contain_a_mention():
+    assert "@" not in madlibs.BAD_WORD and "@" not in madlibs.HOWTO
+    assert "@" not in madlibs.NO_GAME and "@" not in madlibs.NOT_YOURS
+
+
+@pytest.mark.asyncio
+async def test_two_re_asks_at_once_leave_the_newest_one_answerable():
+    rt, room = _mad_rt(), Room()
+    await _begin(rt, room)
+    first = room.last_id
+    a = room.say("/madlibs", user_id=11, slow=True)
+    b = room.say("/madlibs", user_id=12, slow=True)
+    await asyncio.gather(madlibs.start(rt, a, ""), madlibs.start(rt, b, ""))
+    game = madlibs._GAMES[42]
+    newest = room.last_id
+    assert game.prompt_id == newest                          # the last one out is the question
+    assert madlibs.wants(room.say("lumpy", to=newest))
+    out = await madlibs.handle(rt, room.say("lumpy", to=newest), "lumpy")
+    assert out is None and game.words == ["lumpy"]            # and it was taken
+    assert first in game.old_prompts                          # the earlier ones are old now
+
+
+@pytest.mark.asyncio
+async def test_every_earlier_re_ask_still_counts_until_a_word_is_taken():
+    rt, room = _mad_rt(), Room()
+    await _begin(rt, room)
+    ids = [room.last_id]
+    for user in (11, 12, 13):
+        await madlibs.start(rt, room.say("/madlibs", user_id=user), "")
+        ids.append(room.last_id)
+    for i in ids:
+        assert madlibs.wants(room.say("lumpy", to=i))
+    await madlibs.handle(rt, room.say("lumpy", to=ids[1]), "lumpy")     # an earlier one answered
+    assert madlibs._GAMES[42].words == ["lumpy"]
+
+
+@pytest.mark.parametrize("text, theme", [
+    ("dale play mad libs again", ""),
+    ("dale let's play mad libs again", ""),
+    ("dale can we play mad libs again?", ""),
+    ("dale let's play mad libs once more", ""),
+    ("dale play mad libs again about pirates", "pirates"),
+    ("dale play mad libs: once upon a time", "once upon a time"),
+    ("dale play mad libs - after the apocalypse", "after the apocalypse"),
+    ("dale play mad libs: if cats ruled the world", "if cats ruled the world"),
+    ("dale play mad libs: next level gaming", "next level gaming"),
+    ("dale play mad libs about tomorrow's headlines", "tomorrow's headlines"),
+    ("dale play mad libs :D", ""),
+    ("dale play mad libs with everyone", ""),
+    ("dale play mad libs with us", ""),
+    ("dale play mad libs - now", ""),
+    ("dale play a mad libs game about pirates", "pirates"),
+    ("dale let's all play mad libs", ""),
+    ("dale can we please play mad libs", ""),
+    ("dale can we all just do mad libs", ""),
+    ("dale let's play a fun mad libs", ""),
+    ("dale i'd like to play mad libs", ""),
+])
+def test_asks_a_review_found_missed_or_wrongly_refused(text, theme):
+    found = madlibs.detect_ask(text)
+    assert found is not None and found.theme == theme
+
+
+@pytest.mark.parametrize("text", [
+    "dale can we play mad libs on friday?",
+    "dale let's play mad libs on saturday",
+    "dale can we play mad libs in an hour",
+    "dale play mad libs in 10 minutes",
+    "dale play mad libs over the weekend",
+    "dale play mad libs this friday",
+    "dale play mad libs at noon",
+    "dale play mad libs by friday",
+    "dale play mad libs during lunch",
+    "dale play mad libs with the boys tomorrow",
+    "dale play mad libs about cats tomorrow",
+    "dale play mad libs again tomorrow",
+    "dale play mad libs again later",
+    "dale play mad libs, when we get home",
+])
+def test_a_when_anywhere_in_the_ask_makes_it_no_request(text):
+    assert madlibs.detect_ask(text) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", ["stop please", "please stop", "stop pls", "stop it now",
+                                  "stop the mad libs", "stop playing", "Stop The Game Please"])
+async def test_more_ways_of_telling_it_to_stop(args):
+    rt, room = _mad_rt(), Room()
+    await _begin(rt, room, user_id=7)
+    assert await madlibs.run_command(rt, room.say("/madlibs", user_id=7), args) == madlibs.STOPPED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", ["help me", "help please", "how do i play", "how to play",
+                                  "rules please", "what is this", "how does this work", "what is mad libs"])
+async def test_more_ways_of_asking_for_help(args):
+    rt, room = _mad_rt(), Room()
+    assert await madlibs.run_command(rt, room.say("/madlibs"), args) == madlibs.HOWTO
+    assert not madlibs._GAMES
+    rt.openai.cheap_completion.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_command_sent_as_a_photo_caption_is_read():
+    rt, room = _mad_rt(), Room()
+    msg = room.say(None)
+    msg.text, msg.caption = None, "/madlibs pirates"
+    await _command(rt)(msg)
+    assert "<theme>\npirates\n</theme>" in rt.openai.cheap_completion.await_args.args[0]
+    stop = room.say(None)
+    stop.text, stop.caption = None, "/madlibs stop"
+    await _command(rt)(stop)
+    assert 42 not in madlibs._GAMES
+
+
+@pytest.mark.parametrize("text", [
+    "play " * 3000 + "mad libs", "mad libs " + "about " * 3000, "stop " * 3000,
+    "play mad libs " + "again " * 3000, "play mad libs " + "on " * 3000 + "friday",
+    "play mad libs " + "tomorrow " * 3000, "play mad libs: " + "x" * 100_000,
+    "let's all " * 2000 + "play mad libs", "can we " * 2000 + "play mad libs",
+    "play a fun " * 2000 + "mad libs", "play mad libs " + "́" * 100_000,
+])
+def test_the_wider_asks_are_still_a_blink_to_read(text):
+    t0 = time.perf_counter()
+    madlibs.detect_ask(text)
+    assert time.perf_counter() - t0 < 0.2
+
+
+@pytest.mark.parametrize("word", [
+    "a.b" * 20_000, ("́" * 10) * 5000 + ".com", "1." * 50_000, "#" * 100_000,
+    "$" * 100_000, "\U0001F600" * 50_000 + ".ws", "/" * 100_000, ("a" * 30 + ".") * 3000,
+])
+def test_a_hostile_word_is_still_a_blink_to_check(word):
+    t0 = time.perf_counter()
+    madlibs.clean_word(word)
+    madlibs.clean_template(word, list("abcd"), "{1} {2} {3} {4} " + word[:1400])
+    assert time.perf_counter() - t0 < 0.5

@@ -387,7 +387,7 @@ def build_router(rt: Runtime) -> Router:
         """/madlibs [theme] starts a game of Mad Libs in this chat (the bot asks
         for words one at a time, then reads out the story); /madlibs stop ends
         it."""
-        raw = (msg.text or "").split(None, 1)
+        raw = (msg.text or msg.caption or "").split(None, 1)
         await madlibs.run_command(rt, msg, raw[1] if len(raw) > 1 else "")
 
     @r.message(Command("quote"))

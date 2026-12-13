@@ -97,8 +97,10 @@ bold. Add a theme (`/madlibs pirates`) to steer the story, or leave it out and
 he picks. In plain words: "dale let's play mad libs", "start a mad libs about
 cats", "can we do mad libs" (in a group he has to be named or replied to, so two
 members saying it to each other starts nothing; a theme comes after "about",
-"with", "on" or a colon, and "can we play mad libs tomorrow" is not a request).
-`/madlibs help` says how it works.
+"with", "on" or a colon, "play mad libs again" is a request, and "can we play
+mad libs tomorrow" or "on friday" is not). `/madlibs help` (or "how to play",
+"rules") says how it works, and `/madlibs stop` also takes "stop please",
+"cancel the game" and the like. The command works as a photo's caption too.
 
 - **Who answers.** Anyone in the chat, whichever of them is first. In a group an
   answer is a *reply to his current question* (nothing else is read, so the chat
@@ -110,18 +112,23 @@ members saying it to each other starts nothing; a theme comes after "about",
   admin cleared it), `/madlibs` again, from anyone, asks the current question
   again.
 - **What counts as a word.** One short line, up to 40 characters, with no
-  links (a bare `name.com` or `name.us` counts), `/commands`, `@names`, `< >`
-  or invisible characters. Those are refused with "one short word or phrase,
+  links (a bare `name.com`, `name.us`, an address like `8.8.8.8`, or a name
+  with an accent, emoji or mark next to the dot all count), `/commands`
+  (even `/1`), `@names`, `#hashtags`, `$TICKERS`, `< >` or invisible
+  characters (`$5` and `#1` are fine). Those are refused with "one short word or phrase,
   please", up to five times, then he stays quiet (and a game nobody is
   answering lapses like any idle game). An `&` reads as "and"; emoji and
   joined emoji (🏴‍☠️) are fine.
 - **Ending it.** `/madlibs stop` (the person who started it, a chat admin, or a
-  bot admin), or the starter saying "cancel" / "stop" as the answer (typed or
-  by voice note). A game also ends after ten idle minutes and when the bot
+  bot admin), or the starter (or a bot admin) saying "cancel", "stop", "quit",
+  "end", "never mind" or "forget it" as the answer (typed or by voice note), so
+  those can't be that person's word for a blank. A game also ends after ten idle minutes and when the bot
   restarts. One game per chat.
 - **The story** is one cheap model call, checked in code (4 to 12 blanks, every
-  blank used and a whole word of its own, bounded length, and no links, `@names`
-  or commands in the story, its title or the names of the blanks). If the model
+  blank placed as a whole word of its own (a blank the story doesn't use is
+  dropped), bounded length, and no links, `@names`, hashtags or commands in
+  the story, its title or the names of the blanks, and no blank glued to a dot,
+  slash, `#` or letter that could assemble one from the players' words). If the model
   gives nothing usable the game falls back to one of five stock stories, so it
   always starts. The game never sends the players' words to a model: they go
   into the text and nowhere else (they are kept in the chat's history like any
