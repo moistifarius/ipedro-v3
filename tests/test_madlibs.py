@@ -1678,6 +1678,12 @@ def test_things_that_only_look_like_a_link_or_a_tag_are_words(word):
     assert madlibs.clean_word(word) == word
 
 
+@pytest.mark.parametrize("word", ["a\u00b7#tag", "a_#tag", "a\u200c#tag", "a\u0d81#tag"])
+def test_a_hash_after_something_that_holds_it_is_no_hashtag(word):
+    """(As Telegram reads them: these are not hashtags, so they are words.)"""
+    assert madlibs.clean_word(word) == word
+
+
 def test_a_hashtag_after_a_joiner_is_still_a_hashtag():
     """Only a letter, digit or "_" in front of the "#" stops it from being one."""
     assert madlibs.clean_word("a\u200d#tag") is None
