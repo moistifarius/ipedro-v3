@@ -15,8 +15,8 @@ from aiogram import F, Router
 from aiogram.types import BufferedInputFile, Message, ReactionTypeEmoji
 
 from ipedro import (
-    addressed, gif_reaction, identity, introspection, media_library, poll_maker,
-    relay, reverser, vision,
+    addressed, gif_reaction, identity, introspection, madlibs, media_library,
+    poll_maker, relay, reverser, vision,
 )
 from ipedro.bot_messages import track
 from ipedro.capabilities import capability_brief
@@ -812,6 +812,15 @@ def build_router(rt: Runtime) -> Router:
                     await _record_bot_turn(rt, cfg, msg.chat.id, made)
                 return
 
+        # A word for the Mad Libs game going on here: in a group, a reply to
+        # the question he asked; in a private chat, the next message. Taken
+        # before anything below reads it as chat: "banana" names nobody.
+        if typed and madlibs.wants(msg):
+            made = await madlibs.handle(rt, msg, typed)
+            if made:
+                await _record_bot_turn(rt, cfg, msg.chat.id, made)
+            return
+
         # "thanks pedro" → passive-aggressive line. Intercepts before the
         # normal flow so we don't also run an AI reply. Dale's names and
         # Dale's lines, so Dale only: another bot thanked by name just
@@ -1110,6 +1119,24 @@ def build_router(rt: Runtime) -> Router:
                 rt, msg, poll_ask.rest, ask_text=poll_ask.ask,
                 vision_ok=cfg.vision_enabled,
             )
+            if made:
+                await _record_bot_turn(rt, cfg, msg.chat.id, made)
+            return
+
+        # "dale let's play mad libs" → start the game here. Only when he is
+        # being talked to (named, replied to, a private chat, or a chat set to
+        # answer everything): two members saying "we should play mad libs" to
+        # each other aren't asking him. Regex only, and the ask has to open the
+        # message.
+        madlibs_ask = (
+            madlibs.detect_ask(typed, names=ident.names_pattern)
+            if (
+                incoming.has_mention_of_bot or incoming.is_reply_to_bot
+                or msg.chat.type == "private" or cfg.response_policy == "always"
+            ) else None
+        )
+        if madlibs_ask is not None:
+            made = await madlibs.start(rt, msg, madlibs_ask.theme)
             if made:
                 await _record_bot_turn(rt, cfg, msg.chat.id, made)
             return

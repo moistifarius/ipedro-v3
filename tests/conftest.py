@@ -67,10 +67,12 @@ def _no_leftover_state_between_tests():
     pacing (ipedro/dale_gifs.py, ipedro/gif_reaction.py) is per chat and
     time-based, so one test's GIF would hold back the next test's.
     """
-    from ipedro import dale_gifs, gif_reaction, poll_maker
+    from ipedro import dale_gifs, gif_reaction, madlibs, poll_maker
 
     poll_maker._PENDING.clear()
+    madlibs.reset()
     dale_gifs.forget_state()
     gif_reaction.forget_state()
     yield
     poll_maker._PENDING.clear()
+    madlibs.reset()

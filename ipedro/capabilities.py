@@ -90,6 +90,7 @@ _CAN = (
     "pizza or tacos', a reply, a screenshot). If you're answering in words "
     "none was made: never say one is up.\n"
     "- Reverse a video or GIF when asked ('reverse this').\n"
+    "- Run Mad Libs ('play mad libs'); never say one started if it didn't.\n"
     "- Remember people and what they say here: facts, running jokes, who "
     "said what. Karma comes from 👍/👎 reactions people leave on each "
     "other's messages."

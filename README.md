@@ -110,6 +110,7 @@ a second message.
 | `/remind <duration> <text>` | Schedule a future reminder (e.g. `1h30m`) |
 | `/birthday MM-DD`, `/anniversary <name> MM-DD-YYYY`, `/dates` | Track / list chat dates |
 | `/poll Q \| A \| B \| …` | Create a poll. Reply to a message, or send a screenshot or `.txt` with `/poll` (or say "make a poll from this"), and the bot drafts one from it. Say the kind (`quiz`, `public`, "pick all that apply", "closes in 10 minutes"), or leave out what it's about and he asks |
+| `/madlibs [theme]` | Play Mad Libs: he asks for words one at a time (reply to his question; anyone can answer), then reads out the story with your words in bold. `/madlibs stop` ends it; or say "let's play mad libs" |
 | `/confess <text>` | Anonymous confession (DM only, not admin-only) |
 
 ### Mod (chat admin or bot admin)

@@ -20,7 +20,7 @@ from aiogram.types import (
     InlineKeyboardMarkup, Message,
 )
 
-from ipedro import poll_maker, reverser
+from ipedro import madlibs, poll_maker, reverser
 from ipedro.bot_messages import track
 from ipedro.auth import is_admin_user
 from ipedro.handlers.common import (
@@ -381,6 +381,14 @@ def build_router(rt: Runtime) -> Router:
         await reverser.make_reverse(
             rt, msg, mute=any(w in ("mute", "muted", "silent", "nosound") for w in words),
         )
+
+    @r.message(Command("madlibs"))
+    async def madlibs_cmd(msg: Message) -> None:
+        """/madlibs [theme] starts a game of Mad Libs in this chat (the bot asks
+        for words one at a time, then reads out the story); /madlibs stop ends
+        it."""
+        raw = (msg.text or "").split(None, 1)
+        await madlibs.run_command(rt, msg, raw[1] if len(raw) > 1 else "")
 
     @r.message(Command("quote"))
     async def quote(msg: Message) -> None:

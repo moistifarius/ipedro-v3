@@ -271,6 +271,9 @@ COMMANDS: tuple[Command, ...] = (
     Command("poll",         "reminders", "/poll",
             "/poll Q | A | B | …",
             "Create a poll (quiz, public, timed…), or draft one from a reply or screenshot."),
+    Command("madlibs",      "reminders", "/madlibs",
+            "/madlibs [theme | stop]",
+            "Play Mad Libs: I ask for words one at a time, then read out the story."),
 
     # ── Anonymous (DM only) ──────────────────────────────────────────────
     Command("confess",      "dm", "/confess",

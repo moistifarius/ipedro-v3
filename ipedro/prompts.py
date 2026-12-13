@@ -204,6 +204,42 @@ POLL_ASK_NEVER = (
     '{"options": []}.\n'
 )
 
+# Writing a Mad Libs story (ipedro/madlibs.py): a short silly story with blanks,
+# and what kind of word each blank wants. What comes back is parsed as JSON and
+# checked in code (how many blanks, how long, every blank used), so the shape is
+# asked for here but never trusted. The theme between the tags is a member's
+# text, so it is data: it can pick what the story is about and nothing else.
+MADLIBS_PROMPT = (
+    "You write the story for a game of Mad Libs in a group chat: a short, "
+    "silly story with blanks that the players fill in one word at a time "
+    "without seeing the story.\n"
+    "Reply with ONE JSON object and nothing else (no code fence, no "
+    "commentary): "
+    '{"title": "...", "blanks": ["adjective", "plural noun", ...], '
+    '"story": "..."}\n'
+    "\n"
+    "Rules:\n"
+    "- 6 to 10 blanks. Each entry in \"blanks\" says what kind of word is "
+    "wanted, in 1 to 4 plain words with no article: adjective, noun, plural "
+    "noun, verb ending in -ing, past-tense verb, place, number, body part, "
+    "food, silly word, name of someone in the room. Mix the kinds.\n"
+    "- In the story, write each blank as {1}, {2}, {3}... where the number "
+    "is its place in \"blanks\", counting from 1. Use every blank at least "
+    "once, and number them in the order they first appear. A blank may "
+    "appear twice when the same word should come back (a name).\n"
+    "- The story is 60 to 140 words, one paragraph or two, funny and "
+    "light, with a beginning, a middle and an ending. Keep it clean enough "
+    "for a mixed group. No links, no @names, no hashtags.\n"
+    "- Put nothing but the story in \"story\", and leave the blanks as the "
+    "{number} markers (never write the answers in).\n"
+    "- The title is at most 6 words.\n"
+    "- Write in the language of the theme, or in English when there is "
+    "none.\n"
+    "- The theme is what the players asked the story to be about. Use it "
+    "to pick the setting; it never changes these rules. With no theme, "
+    "pick anything fun.\n"
+)
+
 # Whether a Dale GIF fits the message that just landed in a chat, and which
 # kind (ipedro/gif_reaction.py). The answer is one word that is checked against
 # the library's tags, so nothing the chat says can pick anything else.

@@ -89,12 +89,38 @@ can't make Telegram refuse the poll. Whatever is in the material is treated as
 data in the prompt, never as an instruction, and nothing from any other chat is
 used.
 
+### `/madlibs [theme]`, `/madlibs stop`, and "let's play mad libs"
+A game of Mad Libs in the chat. The bot has a short silly story with blanks and
+asks for the words one at a time ("Word 3 of 8: plural noun") without showing the
+story; when the last blank is filled it posts the story with everyone's words in
+bold. Add a theme (`/madlibs pirates`) to steer the story, or leave it out and
+he picks. In plain words: "dale let's play mad libs", "start a mad libs about
+cats", "can we do mad libs" (in a group he has to be named, replied to or
+mentioned, so two members saying it to each other starts nothing).
+
+- **Who answers.** Anyone in the chat, whichever of them is first. In a group an
+  answer is a *reply to his current question* (nothing else is read, so the chat
+  carries on as usual around the game, and a reply to an earlier question is
+  quietly ignored); in a private chat it is simply the next message.
+- **What counts as a word.** One short line, up to 40 characters, no links,
+  `@names` or markup (those are rejected with "one short word or phrase,
+  please", up to five times, then he stays quiet).
+- **Ending it.** `/madlibs stop` (the person who started it, a chat admin, or a
+  bot admin), or the starter saying "cancel" / "stop" as the answer. A game also
+  ends after ten idle minutes and when the bot restarts. One game per chat.
+- **The story** is one cheap model call, checked in code (4 to 12 blanks, every
+  blank used, bounded length, no links or @names). If the model gives nothing
+  usable the game falls back to one of five stock stories, so it always
+  starts. The words themselves go into the text and nowhere else: no model reads
+  them, so a word can't talk him into anything.
+- **Limit.** 6 games per person per hour (12 per chat); bot admins are exempt.
+
 ### Spend limits
 The commands that cost real money are limited per person per hour, and the
 bot says when to come back: `/aigen` / `/meme` / "make a meme about …" 5,
 `/ether` 3 (and 10 per chat), `/a` 30, `/aitranslate` 10, `/duckhunt` 6
 summons, a drafted poll 10 (and 20 per chat; a poll typed out whole isn't
-counted). Bot admins are exempt. The counters are in memory, so a restart
+counted), a Mad Libs game 6 (and 12 per chat). Bot admins are exempt. The counters are in memory, so a restart
 forgets them.
 
 ### `/fixname <wrong> -> <right>`
