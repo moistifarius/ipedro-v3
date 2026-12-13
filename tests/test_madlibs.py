@@ -313,7 +313,7 @@ def test_a_word_is_one_clean_line(text, word):
 
 @pytest.mark.parametrize("text", [
     None, "", "   ", "\n\n", "x" * (madlibs.MAX_WORD + 1), "x" * 100_000,
-    "/start", "/madlibs stop", "@someone", "hey @someone", "http://example.com/x",
+    "/start", "/madlibs stop", "/1", "//", "/", "@someone", "hey @someone", "http://example.com/x",
     "https://t.me/x", "www.thing.example", "example.com", "t.me/foo",
     "telegram.me/x", "!!!", "...", "-", "\u200b", "<>&",
     "<b>bold</b>", "x > y", "<3", "a<b",
