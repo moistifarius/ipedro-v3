@@ -1214,7 +1214,7 @@ def build_router(rt: Runtime) -> Router:
             "fortune": ("fortune_enabled", not cfg.fortune_enabled),
             "voice": ("voice_transcribe", not cfg.voice_transcribe),
             "memory": ("memory_enabled", not cfg.memory_enabled),
-            "banter": ("banter_enabled", not getattr(cfg, "banter_enabled", True)),
+            "banter": ("banter_enabled", not getattr(cfg, "banter_enabled", False)),
             "confessions": ("confessions_enabled", not getattr(cfg, "confessions_enabled", False)),
             "ether": ("ether_enabled", not cfg.ether_enabled),
             "ducknames": ("duck_names_public", not cfg.duck_names_public),
@@ -1414,7 +1414,7 @@ def _config_keyboard(cfg, *, target_chat_id: int) -> InlineKeyboardMarkup:
               "vision"),
         ],
         [
-            b(f"Banter: {on if getattr(cfg, 'banter_enabled', True) else off}", "banter"),
+            b(f"Banter: {on if getattr(cfg, 'banter_enabled', False) else off}", "banter"),
             b(f"Receive confessions: {on if getattr(cfg, 'confessions_enabled', False) else off}", "confessions"),
         ],
         [

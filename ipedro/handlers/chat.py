@@ -796,7 +796,7 @@ def build_router(rt: Runtime) -> Router:
         if await has_flag(rt.db, msg.chat.id, from_user_id, "shutup"):
             return
         addressed.note_user_message(msg.chat.id)
-        if social_group and cfg.memory_enabled:
+        if social_group and banter.active(cfg):
             try:
                 await banter.engagement(rt, msg)
             except Exception:
@@ -1414,7 +1414,7 @@ def build_router(rt: Runtime) -> Router:
         subject = f"{text}\n{reference[:1200]}" if reference else text
         if not first:
             social_context = None
-            if social_group and cfg.memory_enabled and not persona_override:
+            if social_group and banter.active(cfg) and not persona_override:
                 social_context = await banter.voice(rt, msg.chat.id, from_user_id, subject)
             if archive and tools_on:
                 extra = "\n\n".join(filter(None, (extra, history.BRIEF)))
@@ -1564,7 +1564,10 @@ def build_router(rt: Runtime) -> Router:
                     chat_id=msg.chat.id,
                     role="assistant",
                     content=reply,
-                    dale_mode="answer" if social_group and not persona_override else None,
+                    dale_mode=(
+                        "answer" if social_group and banter.active(cfg) and not persona_override
+                        else None
+                    ),
                     message_id=sent.message_id,
                     user_id=None,
                 )

@@ -10,24 +10,29 @@ command, and ships in a Docker container that runs comfortably on Unraid.
 
 ## Talking to Dale
 
-Reply to a message or photo and ask “Dale, what do you think?” Dale gets
-the speaker, the original post, and relevant group history. In groups with
-memory on he builds a separate notebook of experiences, changing opinions,
-predictions, interests and relationships. Notes point to their source turn.
-A “bad bot” reply marks a line as unwelcome and requests deletion. Reactions
-(where Telegram supplies them), replies and repeated lines shape future choices.
+Reply to a message or photo and ask “Dale, what do you think?” Dale gets the
+speaker, the original post, and relevant group history. In groups with
+banter and memory on he builds a separate notebook of experiences, changing
+opinions, predictions, interests and relationships. Notes point to their
+source turn. A “bad bot” reply marks a line as unwelcome and requests
+deletion, and a short telling-off (“shut up dale”) marks it unwelcome too.
+Reactions (where Telegram supplies them), replies and repeated lines shape
+future choices.
 
-Group admins can use /config or /chat_config banter off to pause interjections.
-Banter requires memory, automod, and mention or ambient policy. With ambient
-policy a zero probability disables it. Banter only decides what he does with a
-group message nobody asked him about, after his canned bits (copypastas, GIFs,
-kys, thanks and credit lines, cat facts, reactions) have had their turn, and
-those fire exactly as they do with banter off. With banter off, an ambient chat
-keeps its plain chance of a reply. A follow-up is eligible only during
-09:00–22:00 bot time, after a lull in a recently active group. There is a
-maximum of one follow-up per group per rolling day. /memory_wipe clears the
-notebook and feedback with the underlying turns. Turning off memory pauses
-recall and learning and leaves previous history in place.
+Banter is off in every group until an admin turns it on with /config or
+/chat_config banter on. Off, none of it runs: no notebook, no feedback, no
+interjections or follow-ups, and replies get no notes (stored notes are
+kept, unused). Interjections also require memory, automod, and mention or
+ambient policy. With ambient policy a zero probability disables them. Banter
+only decides what he does with a group message nobody asked him about, after
+his canned bits (copypastas, GIFs, kys, thanks and credit lines, cat facts,
+reactions) have had their turn, and those fire exactly as they do with
+banter off. With banter off, an ambient chat keeps its plain chance of a
+reply. A follow-up is eligible only during 09:00–22:00 bot time, after a
+lull in a recently active group. There is a maximum of one follow-up per
+group per rolling day. /memory_wipe clears the notebook and feedback with
+the underlying turns. Turning off memory pauses recall and learning and
+leaves previous history in place.
 
 ### Searching group history
 

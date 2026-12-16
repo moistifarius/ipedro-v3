@@ -24,6 +24,7 @@ async def test_opinion_about_a_sculpture_gets_the_actual_post(monkeypatch):
     # Not a CAT sculpture: a named cat mention gets the owner's cat fact.
     rt, context = _group_rt(monkeypatch)
     rt.dale_social = True
+    rt.chats.get_config.return_value.banter_enabled = True    # opt-in
     msg = _reply("Dale, thoughts on the garden sculpture?", quoted=_bare(
         text="Carved from oak", from_user=_from(10, "Jo")))
     await _handler(rt)(msg)
@@ -97,6 +98,7 @@ async def group():
         for chat in (-7654, -7655):
             await chats.upsert_chat(chat, "supergroup", "A")
             await chats.upsert_default_config(chat, "mention", .03, "dude", False)
+            await chats.update_config(chat, banter_enabled=True)    # opt-in
         ai = SimpleNamespace(cheap_chat=AsyncMock(), embed=AsyncMock(return_value=[.1] * 1536))
         yield SimpleNamespace(db=db, chats=chats, memory=MemoryStore(db, ai), openai=ai,
                               activity=ActivityLogRepo(db), settings=_settings(), bot=AsyncMock())

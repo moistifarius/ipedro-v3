@@ -694,7 +694,19 @@ CREATE INDEX IF NOT EXISTS media_library_chat_idx
 
 -- Dale's private notes are tied to the original turn. A conversation wipe
 -- removes notes, feedback and pacing state with the underlying messages.
-ALTER TABLE chat_config ADD COLUMN IF NOT EXISTS banter_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+-- Banter is opt-in: off in every chat until an admin turns it on.
+ALTER TABLE chat_config ADD COLUMN IF NOT EXISTS banter_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE chat_config ALTER COLUMN banter_enabled SET DEFAULT FALSE;
+-- An earlier build added the column switched ON, so every chat it saw has
+-- banter on without anyone choosing it. Switch those off exactly once. The
+-- marker commits with the update, so a chat an admin turns on afterwards
+-- stays on through every later restart.
+WITH first_time AS (
+    INSERT INTO kv_store (key, value) VALUES ('schema/banter_opt_in', 'done')
+    ON CONFLICT (key) DO NOTHING RETURNING key
+)
+UPDATE chat_config SET banter_enabled = FALSE
+ WHERE banter_enabled AND EXISTS (SELECT 1 FROM first_time);
 ALTER TABLE chat_config ADD COLUMN IF NOT EXISTS confessions_enabled BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS index_after TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS pending_index ON messages(index_after) WHERE index_after IS NOT NULL;

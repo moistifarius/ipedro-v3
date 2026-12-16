@@ -35,7 +35,7 @@ class ChatConfig:
     monthly_recap_enabled: bool = True
     automod_enabled: bool = True
     vision_enabled: bool = True
-    banter_enabled: bool = True
+    banter_enabled: bool = False
     confessions_enabled: bool = False
 
 
@@ -86,7 +86,7 @@ class ChatRepo:
             monthly_recap_enabled=bool(row["monthly_recap_enabled"]),
             automod_enabled=bool(row["automod_enabled"]),
             vision_enabled=bool(row["vision_enabled"]),
-            banter_enabled=bool(row.get("banter_enabled", True)),
+            banter_enabled=bool(row.get("banter_enabled", False)),
             confessions_enabled=bool(row.get("confessions_enabled", False)),
         )
 
@@ -130,7 +130,7 @@ class ChatRepo:
             monthly_recap_enabled=bool(row["monthly_recap_enabled"]),
             automod_enabled=bool(row["automod_enabled"]),
             vision_enabled=bool(row["vision_enabled"]),
-            banter_enabled=bool(row.get("banter_enabled", True)),
+            banter_enabled=bool(row.get("banter_enabled", False)),
             confessions_enabled=bool(row.get("confessions_enabled", False)),
         )
 

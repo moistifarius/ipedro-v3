@@ -17,7 +17,7 @@ from ipedro.db.repositories import StoredMessage
 from ipedro.identity import from_settings
 from ipedro.impersonate import detect_impersonation_request
 from ipedro.openai_client import OpenAIClient, _EMBED_PRICE_PER_1K
-from ipedro.social_memory import decode, validated
+from ipedro.social_memory import parse_notes, validated
 
 GROUP = """c.type IN ('group','supergroup') AND cfg.memory_enabled
            AND cfg.response_policy <> 'commands'"""
@@ -121,16 +121,6 @@ async def read_batch(db, chat, before, cursor):
 
 class NotebookFormatError(ValueError):
     """A batch that must stay pending until a valid reply is received."""
-
-
-def parse_notes(raw):
-    # Some replies include a heading or trailing commentary outside the JSON.
-    # Accept only one complete object, never fragments or ambiguous objects.
-    if not isinstance(raw, str):
-        return None
-    obj = decode(raw[raw.find("{"):raw.rfind("}") + 1])
-    items = obj.get("notes")
-    return items if isinstance(items, list) else None
 
 
 async def extract(ai, chat, turns, corrections):
