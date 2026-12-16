@@ -7,8 +7,11 @@ All commands are case-insensitive and support both `/cmd` and `/cmd@iPedroBot`.
 ### `/start`
 Greets and registers the chat. Idempotent.
 
-### `/help`
-Lists commands.
+### `/help`, `/commands`
+Lists the public commands; a bot admin asking in a DM also gets the admin
+section, as a second message. Dale answers `/help` in a group with a short card
+instead (how to ask him something, a few starters, where the settings are);
+`/commands` is the full list there.
 
 ### `/a <question>`, `/askai <question>`, `/ask <question>`
 Quick AI answer. Does not write to memory and does not consult prior chat
@@ -165,6 +168,11 @@ Any member can: the list is communal.
 ### `/catfact`
 Returns a single dubious cat fact.
 
+### `/confess send <text>` (DM only)
+Queues up to 1,000 characters for a random group that has `confessions` on.
+The sender is not stored. `/confess` alone explains it; sent in a group, the
+command is deleted and you are pointed to the DM.
+
 ### `/beneficiality`
 Asks the model whether the recent conversation would benefit from the bot
 butting in, and returns the 0–100 score.
@@ -181,7 +189,7 @@ bot's admin user. Switches take `on` or `off` (also `yes`/`no`,
 | Field | Values |
 |---|---|
 | `policy` | `commands` \| `mention` \| `reply` \| `ambient` \| `always` |
-| `ambient` | `0.0`–`1.0` probability used by the `ambient` policy |
+| `ambient` | `0.0`–`1.0` probability used by the `ambient` policy: the chance he answers a message nobody aimed at him. Where Dale's `banter` is on, banter takes that step instead, and `0` turns its interjections off |
 | `persona` | `dude` (the master persona, `pedro` is the same) \| `neutral` \| any free-form name + custom prompt |
 | `duckhunt` | `on` / `off` |
 | `sharephoto` | `on` / `off` — Dale's occasional shared photo (Dale only) |
@@ -190,9 +198,11 @@ bot's admin user. Switches take `on` or `off` (also `yes`/`no`,
 | `monthlyrecap` | `on` / `off` — the month-in-review post |
 | `onthisday` | `on` / `off` — the daily look back |
 | `vision` | `on` / `off` — look at photos, stickers, GIFs and videos. A video is watched, not just glanced at: a few frames from across it, and (where `voice` is on) a transcript of what was said, described together. See "Watching videos". |
-| `automod` | `on` / `off` — the canned copypasta / meme bits |
+| `automod` | `on` / `off` — the canned bits: the copypasta / keyword table and the kys bit, and Dale's unprompted reaction GIFs (see "Canned bits and unprompted replies"). Not cat facts, "thanks dale", the credit lines or emoji reactions |
 | `voice` | `on` / `off` — transcribe inbound voice notes |
 | `memory` | `on` / `off` — store messages and build context from history |
+| `banter` | `on` / `off` — Dale only, in groups. Off by default. On (with `memory` on): now and then he chimes in on a message nobody aimed at him (a quip, an emoji or a GIF of himself), later asks someone how a plan they mentioned went (09:00–22:00, at most one a day), keeps a notebook of the group (moments, running bits, who's who, his own opinions and bets) and answers from it as a regular here, and lets reactions, replies and telling-offs to his lines steer him. The notebook and each chance to chime in are low-cost model calls (see [`SECURITY.md`](SECURITY.md#spend)). Chiming in and follow-ups also need `automod` on, the `mention` or `ambient` policy, and a chat that isn't silenced (`/silent_chat`). Off: none of it; notes already written stay stored, unused |
+| `confessions` | `on` / `off` — receive the anonymous posts people send the bot with `/confess send <text>`. About once every four hours one waiting post goes to a random group that has this on and was active in the last 14 days. Off by default |
 | `ether` | `on` / `off` — make this chat reachable as a destination for `/ether` radio transmissions sent from other ether-enabled chats. Off by default. Needs ≥ 2 chats opted in for a transmission to have anywhere to land. Also what lets Dale pass a message to or from this chat (see "Dale passing a message on"). |
 | `ducknames` | `on` / `off` — include this chat's named befriended ducks in the global `/ducknames` listing. Default `on`. Turn off if you want your roster private (your in-chat `/duckfriends` and `/duckstats` still work either way). |
 
@@ -364,7 +374,11 @@ one; a poll's question and options). That matters most for his own canned bits
 saved to his memory: without it he saw only your line and answered whatever was
 nearest in the chat. A reply to a picture or GIF gets its description instead,
 where `vision` is on. Replying to someone else's message and naming him tells him
-what you replied to as well, but his answer is a plain message.
+what you replied to as well, and his answer is threaded to your message too, as is
+any answer to a message that names him or that he takes as meant for him. Only an
+answer nobody asked for (the `ambient` roll, or in an `always` chat a message that
+doesn't name him) is a plain message, and so is any answer whose message was
+deleted before it went out.
 
 In a group he is also told, by name, whose message he is answering. When
 several people speak at once their lines reach the model run together, and
@@ -375,7 +389,67 @@ answered Luke's line with "…is generous, Matt").
 Reply to one of the bot's messages with "bad bot" or "bad <any of its
 names>" (Dale: dale, rusty, pedro, dude, duder, boomhauer) to make it
 delete that message. Another bot run with `/newbot` takes "bad <its own
-names>".
+names>". Where Dale's `banter` is on, it also marks the line unwelcome, and so
+does a short telling-off in reply ("shut up dale", "stfu", "nobody asked").
+
+### Canned bits and unprompted replies
+What he does with a message before any model reply, in this order. Each fires the
+same for Dale in a group as anywhere else, with `banter` on or off, and none
+fires under the `commands` policy. (Handled before all of them: a word for his
+Mad Libs or poll question, a duck-challenge answer, and someone telling him they
+want to die or to hurt themselves, who gets a short, fixed welfare reply; see
+[`SECURITY.md`](SECURITY.md).)
+
+- **"thanks dale"** gets one of his passive-aggressive lines (Dale only).
+- **The kys bit** answers anyone, anywhere: named, replied to, in a DM, deep in
+  a long message (`automod` on).
+- **The bits table** (copypastas, keyword images, Dale's keyword GIFs and lines)
+  fires on room chatter only, never on a message that names him, replies to him,
+  or arrives in a DM or an `always` chat (those get an answer). It reads the
+  first 600 characters (`automod` on).
+- **An emoji reaction** on about one message in 25, from any bot. The message
+  still goes on down this list.
+- **A cat** in the message (and no "meme") gets a dubious cat fact: one
+  low-cost model call, not tied to `automod`.
+- **An unprompted GIF** on room chatter in a group (Dale, `automod` on; see
+  "Dale's GIFs: when they fire").
+- **A message nobody aimed at him.** Under `always` he answers it, under
+  `ambient` with the chat's `ambient` chance; otherwise he lets it pass, and on a
+  positive one Dale takes the credit one time in four instead. Where Dale's
+  `banter` is on, banter takes the place of that chance (under `mention` too):
+  once the credit line has had its roll, it decides whether to chime in with a
+  quip, an emoji or a GIF, or to let it pass (its default). It only looks at
+  the short statements an unprompted GIF would, never within three minutes of
+  his last message or two of its last look, and after chiming in it waits 20
+  minutes to six hours, longer when that went down badly.
+
+Past the bits, a message that doesn't name him but plainly talks to him (a
+follow-up right after he spoke, a question to the room) counts as aimed at him
+under `mention` and `ambient`, and gets an answer.
+
+### Asking Dale about the group's past
+Dale only, in a group with `memory` on, when he is being asked (named, replied
+to, plainly talked to, or in an `always` chat).
+
+- **"What's the earliest thing you remember?"**, "what was my first message?",
+  "what was your first message?", "the first thing anyone said here": answered
+  straight from the saved messages, with no model call: the date and time and up
+  to 180 characters of the message (held back if it has a link, an @handle, a
+  long number or a password-like word).
+- **Anything else about the past** ("who first mentioned the walnut desk?",
+  "what did Sam say about it in June?", "have you changed your mind about
+  walnut?"), on the Claude provider: he searches the saved messages by words, by
+  who said them (a name, an @handle, himself, "me") and by date, oldest or
+  newest first, and reads the lines around a match. Up to four searches per
+  answer, six matches each. Give him an @handle if two people share a name. Ask
+  for proof (who first said it, when we first talked about it) and if nothing
+  turns up he says he can't verify it; any other question gets his own answer.
+- **What he can't see:** what this bot never saved in this group (before he was
+  there, or while memory was off), what `/memory_wipe` removed, his own lines
+  marked unwelcome, other chats, and history brought in by
+  `scripts/migrate_legacy.py` (it has no Telegram message ids). The earliest saved
+  message may be later than the group's start. Nothing he finds leaves the group:
+  he can't pass a message to another chat in the same answer.
 
 ## Admin (private DM, user 315660812)
 
@@ -398,8 +472,9 @@ The command audit log: who ran what, where, and whether it worked. Also
 records `/memory_wipe`, which has no undo.
 
 ### `/memory_wipe [chat_id] [facts]`
-Deletes a chat's conversation memory (messages, summaries, embeddings, media),
-this chat by default; add `facts` to clear the remembered facts too. For
+Deletes a chat's conversation memory (messages, summaries, embeddings, media,
+and with the messages Dale's notes and the feedback on his lines), this chat by
+default; add `facts` to clear the remembered facts too. For
 resetting a persona that keeps leaking through old context. No confirmation,
 no undo; it writes a `/cmdlog` row.
 
@@ -408,8 +483,10 @@ The durable "why did/didn't he answer" log: every AI reply (and whether it
 was a reply-to, an address, or an ambient roll), every deliberate silence,
 automod hit, canned line, ambient GIF and emoji reaction. N defaults to
 30 (max 200); `chat_id` and `event_type` filter it, e.g. `/activity 50
-no_reply` or `/activity 50 -1001234 ai_reply`. Dale can read the same
-records himself mid-conversation when someone asks why he did something.
+no_reply` or `/activity 50 -1001234 ai_reply`. Banter's interjections are logged
+as `ai_reply`, `reaction` or `ambient_gif` with `banter/…` in the detail. Dale can
+read the same records himself mid-conversation when someone asks why he did
+something.
 
 ### `/duckstats_reset [chat_id] [user | all]`
 Clear duckhunt scoreboard rows. Three forms:
@@ -693,7 +770,8 @@ arrives:
 
 ### Dale's GIFs: when they fire
 
-He sends GIFs of himself two ways, and each only when it fits.
+He sends GIFs of himself two ways (a third where `banter` is on), and each only
+when it fits.
 
 - **Keyword bits** ("propane", "chemtrails", "pocket sand", …): the GIF comes
   from that bit's own tag. If the tag has none, he says the bit's text line, and
@@ -716,6 +794,9 @@ He sends GIFs of himself two ways, and each only when it fits.
   no. So most days he sends none; the ones he sends fit what was just said.
   A clip tagged `pocketsand`, `shsha` or `guns` (the stock "guns, conspiracy" one
   too) is never sent unprompted: those belong to their keywords.
+- **Banter** (where `banter` is on) can also answer room chatter with one of
+  those reaction tags, never a keyword one, under its own pacing rather than the
+  limits above (see "Canned bits and unprompted replies").
 
 `/dalegif test <tag>` is for the owner poking the library and isn't paced.
 

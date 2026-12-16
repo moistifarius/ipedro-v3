@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from ipedro.capabilities import (
-    HIDDEN_SLUGS, PUBLIC_CATEGORIES, capability_brief, is_character_persona,
+    _BANTER, HIDDEN_SLUGS, PUBLIC_CATEGORIES, capability_brief, is_character_persona,
     public_commands,
 )
 from ipedro.db.repositories import ChatConfig
@@ -124,6 +124,69 @@ def test_scheduled_posts_list_only_what_is_switched_on():
     nothing = capability_brief(_cfg())
     assert "Nothing is scheduled here" in nothing
     assert "ducks that wander" not in nothing
+
+
+def test_banter_is_mentioned_only_where_it_is_on():
+    """Where his banter can speak up he does post unasked, so the brief can't
+    say he never does. Everywhere else it is byte-for-byte what it was."""
+    off = capability_brief(_cfg())
+    assert "you never post unprompted" in off
+    assert _BANTER not in off
+    assert capability_brief(_cfg(), banter=False) == off
+
+    on = capability_brief(_cfg(), banter=True)
+    assert _BANTER in on
+    assert "never post unprompted" not in on
+    assert "Nothing is scheduled here." in on
+
+    scheduled = capability_brief(_cfg(duckhunt_enabled=True), banter=True)
+    assert "ducks that wander" in scheduled and _BANTER in scheduled
+
+
+def test_the_banter_line_is_short():
+    """It rides on every reply in a group with banter on: pin what it adds
+    to the fully-on brief (the ceiling above is the banter-off one)."""
+    fully_on = _cfg(
+        duckhunt_enabled=True, monthly_recap_enabled=True,
+        share_photo_enabled=True, comic_enabled=True, fortune_enabled=True,
+        ether_enabled=True,
+    )
+    extra = (count_tokens(capability_brief(fully_on, banter=True))
+             - count_tokens(capability_brief(fully_on)))
+    assert 0 < extra <= 45
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("over,said", [
+    pytest.param(dict(banter_on=True), True, id="dale-group-mention"),
+    pytest.param(dict(banter_on=True, policy="ambient"), True, id="dale-group-ambient"),
+    pytest.param(dict(banter_on=True, chat_type="supergroup"), True, id="dale-supergroup"),
+    pytest.param(dict(banter_on=False), False, id="banter-off"),
+    pytest.param(dict(banter_on=True, social=False), False, id="not-dale-social"),
+    pytest.param(dict(banter_on=True, chat_type="private"), False, id="dm"),
+    pytest.param(dict(banter_on=True, memory=False), False, id="memory-off"),
+    pytest.param(dict(banter_on=True, policy="always"), False, id="always"),
+    pytest.param(dict(banter_on=True, policy="reply", to="bot"), False, id="reply"),
+    pytest.param(dict(banter_on=True, policy="ambient", prob=0.0), False, id="ambient-zero"),
+])
+async def test_on_message_says_banter_is_on_only_where_it_can_speak(monkeypatch, over, said):
+    """The chat handler sets it exactly where banter can interject (Dale, a
+    group, banter.enabled), read from this chat's config on this message."""
+    from tests.test_dale_legacy_bits import play
+
+    briefs = []
+    real = chat.capability_brief
+
+    def spy(*args, **kwargs):
+        briefs.append(real(*args, **kwargs))
+        return briefs[-1]
+
+    monkeypatch.setattr(chat, "capability_brief", spy)
+    await play(monkeypatch, "what do you make of the new grill", **{"to": "named", **over})
+
+    brief, = briefs
+    assert (_BANTER in brief) is said
+    assert ("you never post unprompted" in brief) is not said
 
 
 def test_response_policy_is_explained():

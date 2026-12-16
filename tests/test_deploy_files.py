@@ -129,3 +129,46 @@ def test_relative_links_in_the_docs_point_at_files_that_exist():
             if not (doc.parent / target).exists():
                 broken.append(f"{doc.relative_to(ROOT)} -> {target}")
     assert not broken, "\n".join(broken)
+
+
+def test_the_health_checks_are_the_documented_ones():
+    """docs/UNRAID.md explains both health checks, and the files they watch
+    are the ones the code touches."""
+    import yaml
+
+    from ipedro import supervisor
+
+    services = yaml.safe_load(COMPOSE.read_text())["services"]
+    unraid = " ".join((ROOT / "docs" / "UNRAID.md").read_text().split())
+    for service, path, source in (("bot", "/tmp/ipedro-polling", "bot.py"),
+                                  ("bots", "/tmp/ipedro-supervisor", "supervisor.py")):
+        check = services[service]["healthcheck"]
+        test = " ".join(check["test"])
+        assert f"os.stat('{path}')" in test and "> 120" in test, service
+        assert (check["interval"], check["start_period"], check["retries"]) == ("30s", "60s", 3)
+        assert f'Path("{path}").touch()' in (ROOT / "ipedro" / source).read_text(), source
+        assert f"`{path}`" in unraid, path
+    assert supervisor.POLL_SECONDS == 5                 # "every five seconds"
+    for needle in ("more than two minutes old or missing", "every 30 seconds",
+                   "ignores failures in the first 60", "three failures in a row",
+                   "Docker does not restart an unhealthy container by itself",
+                   "docker inspect --format '{{json .State.Health}}'"):
+        assert needle in unraid, needle
+
+
+def test_the_image_name_and_revision_are_the_documented_ones():
+    """docs/UNRAID.md: the V4 image name leaves the old V2 image behind, and
+    IPEDRO_REVISION is only a tag and a label."""
+    import yaml
+
+    services = yaml.safe_load(COMPOSE.read_text())["services"]
+    unraid = " ".join((ROOT / "docs" / "UNRAID.md").read_text().split())
+    for service in ("bot", "bots"):
+        assert services[service]["image"] == "ipedro-v4:${IPEDRO_REVISION:-local}"
+        assert services[service]["build"]["args"] == {"REVISION": "${IPEDRO_REVISION:-local}"}
+    assert not [p for p in (ROOT / "ipedro").rglob("*.py") if "IPEDRO_REVISION" in p.read_text()]
+    assert "LABEL org.opencontainers.image.revision=$REVISION" in (
+        ROOT / "docker" / "Dockerfile").read_text()
+    for needle in ("`ipedro-v4:local`", "`docker image rm ipedro-v2:latest`",
+                   "`org.opencontainers.image.revision`", "Nothing in the bot reads it."):
+        assert needle in unraid, needle

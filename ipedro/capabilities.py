@@ -49,6 +49,14 @@ _SCHEDULED: tuple[tuple[str, str], ...] = (
     ("ether_enabled", "staticky radio transmissions relayed from other chats"),
 )
 
+# Only where Dale's banter can speak up in this chat (ipedro/banter.py,
+# `enabled`): there the "never post unprompted" line below would be false.
+_BANTER = (
+    "- Banter is on here: now and then you also chime in unasked (a quip, an "
+    "emoji or a GIF of yourself) and later ask how a plan someone mentioned "
+    "went."
+)
+
 _POLICY_LINE: dict[str, str] = {
     "always": "every message here",
     "mention": "messages that say your name, reply to you, or are "
@@ -235,7 +243,9 @@ def _command_lines() -> str:
     return "\n".join(lines)
 
 
-def _chat_lines(cfg: ChatConfig, *, dale_flavor: bool = True) -> str:
+def _chat_lines(
+    cfg: ChatConfig, *, dale_flavor: bool = True, banter: bool = False,
+) -> str:
     lines = ["In THIS chat:"]
     lines.append(
         "- You reply to " + _POLICY_LINE.get(
@@ -272,11 +282,15 @@ def _chat_lines(cfg: ChatConfig, *, dale_flavor: bool = True) -> str:
     ]
     if scheduled:
         lines.append("- Unprompted, you also post: " + "; ".join(scheduled) + ".")
+    elif banter:
+        lines.append("- Nothing is scheduled here.")
     else:
         lines.append(
             "- Nothing is scheduled here: you never post unprompted beyond "
             "reminders and the reflexes above."
         )
+    if banter:
+        lines.append(_BANTER)
     lines.append(
         "- Reminders set with /remind fire back into this chat; birthdays "
         "and anniversaries saved here get a greeting on the day."
@@ -305,6 +319,7 @@ def capability_brief(
     can_relay: bool = False,
     video: bool = False,
     advisor: bool = False,
+    banter: bool = False,
 ) -> str:
     """The full system message. ``cfg`` adds the per-chat lines and
     decides whether the stay-in-character rule applies. ``check_records``
@@ -314,7 +329,8 @@ def capability_brief(
     Dale has GIFs of himself to post. ``can_relay`` is set only when
     pass_it_along is offered on this request. ``video`` is set when videos
     are watched here (frames across them, not just a thumbnail). ``advisor``
-    is set when this reply may consult the advisor model."""
+    is set when this reply may consult the advisor model. ``banter`` is set
+    where Dale's banter can speak up unasked in this chat."""
     cannot = _CANNOT
     if video:
         assert _WATCH_LINE in cannot
@@ -328,7 +344,7 @@ def capability_brief(
         cannot,
     ]
     if cfg is not None:
-        parts.append(_chat_lines(cfg, dale_flavor=dale_flavor))
+        parts.append(_chat_lines(cfg, dale_flavor=dale_flavor, banter=banter))
     if check_records:
         parts.append(_RECORDS)
         if all_chats:

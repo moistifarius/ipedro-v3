@@ -467,3 +467,86 @@ async def test_banter_is_never_offered_a_canned_line(room, monkeypatch):
     assert "optional old line" not in payload
     assert '"bit"' not in rt.openai.cheap_chat.await_args.args[0][0]["content"]
     msg.reply.assert_not_awaited()
+
+
+# ── what the docs say ────────────────────────────────────────────────────────
+
+def _doc(name):
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    return " ".join((root / name).read_text().split())
+
+
+def test_the_docs_say_banter_is_off_until_turned_on():
+    """docs/COMMANDS.md, README.md, docs/UNRAID.md and docs/MEMORY.md."""
+    commands = _doc("docs/COMMANDS.md")
+    assert "| `banter` | `on` / `off` — Dale only, in groups. Off by default." in commands
+    assert "Off: none of it; notes already written stay stored, unused" in commands
+    assert "| `confessions` | `on` / `off`" in commands and "The sender is not stored." in commands
+    assert "Banter is off in every group until an admin turns it on" in _doc("README.md")
+    assert "`/chat_config banter on`" in _doc("docs/UNRAID.md")
+    assert "Banter off means no learning" in _doc("docs/MEMORY.md")
+    for doc in ("README.md", "docs/COMMANDS.md", "docs/MEMORY.md", "docs/SECURITY.md",
+                "docs/UNRAID.md"):
+        text = _doc(doc).lower()
+        assert "banter is on by default" not in text, doc
+        assert "bits off in groups" not in text, doc
+
+
+def test_the_documented_banter_numbers_match_the_code():
+    """docs/SECURITY.md ("Spend") and docs/MEMORY.md quote these."""
+    import inspect
+
+    from scripts import seed_dale_history
+
+    reflect = inspect.getsource(social_memory.reflect)
+    for needle in ("recent_messages(chat_id, 32)", "range_for_summary(chat_id, cursor, 32)",
+                   "t.content[:420]", "max_tokens=700", "len(turns) < 10", "< 900",
+                   "OFFSET 150"):
+        assert needle in reflect, needle
+    assert "len(notes) >= 8" in inspect.getsource(social_memory.notebook)
+    assert "items[:6]" in inspect.getsource(social_memory.validated)
+    assert "[:240]" in inspect.getsource(social_memory.validated)
+    consider = inspect.getsource(banter.consider)
+    assert "max_tokens=150" in consider and "interval '2 minutes'" in consider
+    assert ">= 180" in inspect.getsource(banter.quiet)
+    assert "stop.wait(), 300" in inspect.getsource(banter.run)
+    assert "now()-interval '24 hours'" in inspect.getsource(banter.tick)
+    row = dict(dale_mode="quip", dale_rejected=False, dale_engaged=True, votes=1)
+    assert banter.cooldown([row]) == 20
+    assert banter.cooldown([row | dict(dale_rejected=True)]) == 360
+    importer = inspect.getsource(seed_dale_history)
+    for needle in ("LIMIT 100", "LIMIT 240", "t.content[:320]", "max_tokens=600",
+                   "range(2)", "< 120"):
+        assert needle in importer, needle
+    security, memory = _doc("docs/SECURITY.md"), _doc("docs/MEMORY.md")
+    for needle in ("at most one call per group per five minutes", "up to 32 messages of up to "
+                   "420 characters and writes at most 700 tokens", "5, 10, 20, 40, then 60 minutes",
+                   "one call (150 tokens out) per look, at most one look per group every two minutes",
+                   "within three minutes of his last message",
+                   "one embedding request per 100 retained messages",
+                   "one low-cost call per 240 messages (up to 240 lines of 320 characters in, "
+                   "600 tokens out, one retry"):
+        assert needle in security, needle
+    for needle in ("up to 32 messages and six new or changed notes per call",
+                   "It keeps the newest 150 per group", "up to eight notes",
+                   "it stops adding at 120 notes"):
+        assert needle in memory, needle
+
+
+def test_every_chat_config_switch_has_a_row_in_the_docs():
+    """`banter` and `confessions` were settable for a release before the
+    /chat_config table in docs/COMMANDS.md had a row for either."""
+    import re
+
+    from ipedro.handlers.ai import _SWITCHES
+
+    rows = set(re.findall(r"^\| `(\w+)` \|", _doc_lines("docs/COMMANDS.md"), re.M))
+    for column in set(_SWITCHES.values()):
+        names = {name for name, col in _SWITCHES.items() if col == column}
+        assert names & rows, column
+
+
+def _doc_lines(name):
+    from pathlib import Path
+    return (Path(__file__).resolve().parent.parent / name).read_text()

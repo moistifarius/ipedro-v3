@@ -141,7 +141,10 @@ In plain terms:
 
 **Decide** (left alone on purpose):
 - The automod `kys` bit answers "kill myself" too, aimed at the bot or not,
-  anywhere in a message. Restored at your request; it is your bit.
+  anywhere in a message. Restored at your request; it is your bit. (Still so
+  after the Dale V4 work. A fixed welfare reply now answers other first-person
+  phrasings said to a bot, like "I want to die", and steps aside for the kys
+  bit's phrases: see "Someone saying they want to die" in `SECURITY.md`.)
 - `/unquote` is open to every member (communal by design, tested). Say if you
   want it chat-admin only.
 - `/duckhunt` is public; summoning is now limited to 6 an hour each. A summon

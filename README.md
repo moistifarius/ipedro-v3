@@ -14,21 +14,23 @@ Reply to a message or photo and ask “Dale, what do you think?” Dale gets the
 speaker, the original post, and relevant group history. In groups with
 banter and memory on he builds a separate notebook of experiences, changing
 opinions, predictions, interests and relationships. Notes point to their
-source turn. A “bad bot” reply marks a line as unwelcome and requests
-deletion, and a short telling-off (“shut up dale”) marks it unwelcome too.
+source turn. A “bad bot” reply deletes the line and, with banter on, marks it
+unwelcome, and a short telling-off (“shut up dale”) marks it unwelcome too.
 Reactions (where Telegram supplies them), replies and repeated lines shape
 future choices.
 
 Banter is off in every group until an admin turns it on with /config or
-/chat_config banter on. Off, none of it runs: no notebook, no feedback, no
-interjections or follow-ups, and replies get no notes (stored notes are
-kept, unused). Interjections also require memory, automod, and mention or
-ambient policy. With ambient policy a zero probability disables them. Banter
-only decides what he does with a group message nobody asked him about, after
-his canned bits (copypastas, GIFs, kys, thanks and credit lines, cat facts,
-reactions) have had their turn, and those fire exactly as they do with
-banter off. With banter off, an ambient chat keeps its plain chance of a
-reply. A follow-up is eligible only during 09:00–22:00 bot time, after a
+/chat_config banter on (upgrading from the first V4 build, which had it on,
+switches every group off once). Off, none of it runs: no notebook, no feedback,
+no interjections or follow-ups, and replies get no notes (stored notes are
+kept, unused). Interjections also require memory, automod, mention or ambient
+policy, and a chat that isn't silenced. With ambient policy a zero probability
+disables them. Banter only decides what he does with a group message nobody
+asked him about, after his canned bits (copypastas, GIFs, kys, thanks and
+credit lines, cat facts, reactions) have had their turn, and those fire
+exactly as they do with banter off. With banter on it stands in for the
+ambient chance of a reply; with banter off, an ambient chat keeps that plain
+chance. A follow-up is eligible only during 09:00–22:00 bot time, after a
 lull in a recently active group. There is a maximum of one follow-up per
 group per rolling day. /memory_wipe clears the notebook and feedback with
 the underlying turns. Turning off memory pauses recall and learning and
@@ -37,9 +39,11 @@ leaves previous history in place.
 ### Searching group history
 
 Try “Dale, what's the earliest thing you remember?” or “What was my first
-message?” Dale checks saved messages in date order for these questions.
-He can only verify what the bot retained, including older messages imported
-into the group. The earliest saved message may be later than the group's start.
+message?” Dale checks saved messages in date order for these questions, with
+no model call. He can only verify what the bot saved in this group with memory
+on (not history brought in by `scripts/migrate_legacy.py`, which has no
+Telegram message ids). The earliest saved message may be later than the
+group's start.
 
 With the Claude tool loop enabled, ask “Who first mentioned the walnut desk?”,
 “What did Sam say about it in June?” or “Have you changed your mind about
@@ -47,21 +51,31 @@ walnut?” Dale can compare dated replies and read the conversation around a
 match. Give him an @handle if two people have the same first name. Each
 search stays within the current group, requires memory on, and excludes
 the question itself. The search tool cannot relay results to another chat.
+Only a question that asks for proof (“who first said…”) gets “I can't verify
+that” when nothing turns up; anything else gets his own answer. More in
+[`docs/COMMANDS.md`](docs/COMMANDS.md#asking-dale-about-the-groups-past).
 
 ### Importing a pre-V4 group archive
 
-V4 follows new messages automatically. For a one-time import of older history,
-run `python -m scripts.seed_dale_history --before <ISO-timestamp-with-timezone>`
-in the primary bot environment. Use the original upgrade time as the cutoff.
+With memory on, new messages get their search vectors in the background as
+they arrive, and with banter on the notebook follows them too. For a one-time
+import of older history, run
+`python -m scripts.seed_dale_history --before <ISO-timestamp-with-timezone>`
+in the primary bot environment (the Docker command is in
+[`docs/UNRAID.md`](docs/UNRAID.md)). Use the original upgrade time as the cutoff.
 The preview prints aggregate counts and makes no AI calls. Use `--apply` only
 when the group history may be processed by the configured embedding and
-low-cost chat providers. Their normal usage charges apply.
+low-cost chat providers. Their normal usage charges apply: one embedding
+request per 100 messages without a search vector and one low-cost chat call per
+240 messages (a second if the reply isn't a notes list), logged per chat in
+`/cost`.
 
 The importer fills missing search vectors and extracts selected, source-linked
 memories. It skips DMs, commands-only chats, memory-disabled groups, rejected
 turns and synthetic entries without Telegram message IDs. Legacy bot output
 needs a matching AI reply record to become one of Dale's opinions. Old plans
-cannot schedule follow-ups. The import has no Telegram sender. It checkpoints
+cannot schedule follow-ups. It also runs for groups with banter off; their notes
+stay unused until banter is on. The import has no Telegram sender. It checkpoints
 per group independently of live conversation, so a rerun with the same cutoff
 can resume without repeating completed batches.
 
@@ -83,7 +97,8 @@ can resume without repeating completed batches.
   facts, embeddings — assembled on demand and token-budgeted.
 - **Per-chat config**: response policy, persona, ambient probability,
   duckhunt toggle, voice transcription toggle, memory toggle, comic /
-  fortune / share-photo opt-ins, and **ether** — opt in to cross-chat
+  fortune / share-photo / confessions opt-ins, Dale's **banter** (off by
+  default), and **ether** — opt in to cross-chat
   transmissions, where a recent message from another opted-in chat may
   show up in yours: either as pager-style garbled text (the ambient
   loop) or, via `/ether`, as a far-away **HF radio voice** (TTS or a real
@@ -93,6 +108,8 @@ can resume without repeating completed batches.
   streaks, miss tracking, leaderboards, per-user cooldowns, AI-gated
   `bef` (the duck personality decides whether to be your friend), and a
   retry-challenge mechanic. State is restart-safe.
+- **Mad Libs** (`/madlibs`, or "let's play mad libs"): he asks the chat for
+  words one at a time, then reads out the story.
 - **Admin gating** by numeric Telegram user id (the owner, `315660812`,
   plus any `ADMIN_USER_IDS`) and **private DM
   only** — sensitive commands cannot be invoked from groups.
@@ -132,8 +149,8 @@ cd docker && docker compose --env-file ../.env up -d --build   # keep the flag
 
 ## Commands
 
-Full reference in [`docs/COMMANDS.md`](docs/COMMANDS.md). `/commands` lists the full command reference; bot admins get an extra admin section appended in
-a second message.
+Full reference in [`docs/COMMANDS.md`](docs/COMMANDS.md). `/commands` lists the full command reference (so does `/help`, except Dale in a group, who answers it with a short card); bot admins get an extra admin section appended in
+a second message, in a DM.
 
 ### Public
 

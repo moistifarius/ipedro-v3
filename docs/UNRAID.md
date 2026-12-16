@@ -99,6 +99,35 @@ docker compose logs -f postgres
 
 In the Unraid UI you can also click the container's log button.
 
+## Health checks
+
+Both bot services carry a Docker health check:
+
+- **`bot`** (Dale) is healthy while Telegram polling works: every completed
+  poll touches `/tmp/ipedro-polling` in the container, and the check fails when
+  that file is more than two minutes old or missing (Telegram unreachable, the
+  token refused, the process stuck).
+- **`bots`** (the supervisor for the `/newbot` bots) touches
+  `/tmp/ipedro-supervisor` after every pass, every five seconds, and fails the
+  same way. Until Dale has started once and created the bot registry it never
+  makes a pass, so it shows unhealthy.
+
+Docker runs the check every 30 seconds and ignores failures in the first 60. A
+container is `starting` until its first pass, `unhealthy` after three failures
+in a row, and `healthy` again after one pass. **Docker does not restart an
+unhealthy container by itself**: `restart: unless-stopped` only acts when the
+process exits. Restart it yourself (`docker compose restart bot`). To see the
+state and the last few results:
+
+```bash
+docker compose ps                     # STATUS shows (healthy) / (unhealthy)
+docker inspect --format '{{json .State.Health}}' $(docker compose ps -q bot)
+```
+
+`Status` is the state, `FailingStreak` the failures in a row, and `Log` the last
+few checks with their exit code and output (a missing file shows up as a
+`FileNotFoundError`).
+
 ## Updating
 
 ```bash
@@ -109,6 +138,50 @@ docker compose --env-file ../.env up -d
 ```
 
 The schema is applied at startup; new schema versions are idempotent.
+
+**Image names.** The compose file builds `ipedro-v4:<IPEDRO_REVISION>`
+(`ipedro-v4:local` unless you set it) for both bot services. Older versions
+built `ipedro-v2:latest`; Compose leaves that image on disk. Once the new
+containers are up, `docker image rm ipedro-v2:latest` frees the space. Every
+revision you build keeps its own tag too (`docker image ls ipedro-v4`).
+
+**`IPEDRO_REVISION`** (optional, in `.env` or the shell) is that tag and the
+image's `org.opencontainers.image.revision` label, e.g. the commit you built:
+`IPEDRO_REVISION=$(git rev-parse --short HEAD) docker compose --env-file ../.env up -d --build`.
+Read it back with
+`docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' $(docker compose ps -q bot)`.
+Nothing in the bot reads it.
+
+## Dale's banter
+
+Off in every group by default. The first start of this version also switches
+it off, once, in every chat that had it on (the first V4 build turned it on
+everywhere). To turn it on for one group, a group admin sends
+`/chat_config banter on` there (or taps Banter in `/config`), or you use
+`/config_for <chat_id>` from your DM. It needs memory on; chiming in and
+follow-ups also need automod on and the `mention` or `ambient` policy. It makes
+low-cost model calls on its own: see "Spend" in [`SECURITY.md`](SECURITY.md).
+What it does is in [`COMMANDS.md`](COMMANDS.md).
+
+## Importing pre-V4 history
+
+A one-time, owner-run job that fills in missing search vectors for retained
+group messages and writes Dale's notebook from them. Run it in Dale's
+container, from `docker/`, with the time V4 first started as the cutoff (the
+date below is only an example; keep the UTC offset):
+
+```bash
+docker compose exec bot python -m scripts.seed_dale_history --before 2026-12-15T17:00:00-08:00
+docker compose exec bot python -m scripts.seed_dale_history --before 2026-12-15T17:00:00-08:00 --apply
+```
+
+The first is a preview: it prints how many groups and messages qualify and how
+many have no search vector, and makes no AI calls. `--apply` costs one embedding
+request per 100 messages without a vector and one low-cost chat call per 240
+messages (a second when the reply isn't a notes list), logged per group in
+`/cost`. It covers every group with memory on that isn't commands-only, banter
+on or off; notes for a group with banter off stay unused until it is on. Stopped
+part-way, the same command resumes from its checkpoints.
 
 ## Backup / restore
 

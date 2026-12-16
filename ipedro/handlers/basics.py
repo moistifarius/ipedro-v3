@@ -269,7 +269,8 @@ def build_router(rt: Runtime) -> Router:
                 "Reply to a post and ask “Dale, what do you think?”\n"
                 "Catch up with /tldr, find a picture with /pic, or play /duckhunt.\n"
                 "With memory on I keep chat history, media descriptions and group lore. "
-                "I learn from reactions and replies. Reply ‘bad bot’ to delete a line.\n"
+                "With banter on I learn from reactions and replies too. "
+                "Reply ‘bad bot’ to delete a line.\n"
                 "Settings /chat_config · Admin controls /config · Full list /commands",
                 disable_notification=True,
             )

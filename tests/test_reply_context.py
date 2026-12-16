@@ -224,6 +224,9 @@ def test_the_docs_say_how_a_reply_is_answered():
     docs = " ".join((Path(__file__).resolve().parent.parent / "docs" / "COMMANDS.md").read_text().split())
     assert "### Replying to him" in docs and "answers **as a reply to you**" in docs
     assert "never saved to his memory" in docs
+    # Any answer he was asked for is threaded now, naming him included.
+    assert "and naming him tells him what you replied to as well, and his answer is threaded" in docs
+    assert "but his answer is a plain message" not in docs
 
 
 # ── who he is answering is named (2026-11-12) ───────────────────────────────

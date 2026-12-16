@@ -25,6 +25,7 @@ async def test_opinion_about_a_sculpture_gets_the_actual_post(monkeypatch):
     rt, context = _group_rt(monkeypatch)
     rt.dale_social = True
     rt.chats.get_config.return_value.banter_enabled = True    # opt-in
+    rt.chats.get_config.return_value.chat_id = 42             # as a real config has
     msg = _reply("Dale, thoughts on the garden sculpture?", quoted=_bare(
         text="Carved from oak", from_user=_from(10, "Jo")))
     await _handler(rt)(msg)

@@ -34,7 +34,35 @@ remembered fact, a recalled message, an impersonation request. So:
 - A persona written for another bot (`/newbot` with a description) draws on
   what the bots remember, from **group** chats only. Direct messages are
   never used, because the new bot speaks in groups.
-- `/confess` posts go to groups only, never into someone's DM.
+- `/confess` posts go to groups only, never into someone's DM, and only to
+  groups that turned `confessions` on. A new confession is stored without its
+  sender; ones sent before V4 still have the sender's id in
+  `confessions.submitted_by`, which nothing reads.
+- Dale's notebook (where `banter` is on) is written by a model from what
+  members said, so it is member text once removed. The notes are short (240
+  characters), each tied to the message it came from, shown to the model as
+  quoted data with a standing line that they are fallible and never
+  instructions, and left out once that message is marked unwelcome.
+- Group history search reads only the group it was asked in: the chat and the
+  question come from the Telegram message, never from the model, and the
+  results reach the model labelled as untrusted quotes. A turn that searched
+  can't pass anything to another chat, and one that passed a message on can't
+  search.
+
+## Someone saying they want to die
+
+Anyone telling a bot, in the first person, that they want to die or to hurt
+themselves gets a short fixed reply (are you safe, call local emergency
+services, get someone you trust to stay with you), with no model call, when it
+is said to the bot: a DM, a reply to it, its name or @handle (not under the
+`reply` policy), or a chat set to `always`; never under `commands`, and never
+for a forwarded message. It comes before games, the `/shutup` gate and the bits,
+so a muted member still hears back. It matches whole phrases only
+(`ipedro/welfare.py`): a laughed-off line, quoted words and the kys bit's
+phrases ("kill myself", "neck myself") don't count, and those, like anything it
+misses, carry on as normal (the kys bit answers its phrases where `automod` is
+on). With memory on, both turns are recorded; banter stays out of a
+conversation where one was said in the last four messages.
 
 ## Dale passing a message to another chat
 
@@ -70,6 +98,28 @@ Each person gets a per-hour allowance of the commands that cost real money
 The counters live in memory, so a restart hands out one extra window.
 `/cost` reports spend per chat; calls that aren't tied to a chat are
 attributed to the chat that asked.
+
+Not in the table, because nobody asks for them: Dale's own calls in a group
+with `banter` on, all to the low-cost model and all in `/cost` under that group.
+
+- **The notebook:** at most one call per group per five minutes, only in a
+  group active in the last day and only for new messages (it waits for ten, or
+  for the newest to be 15 minutes old). Each reads up to 32 messages of up to
+  420 characters and writes at most 700 tokens. A failed call waits 5, 10, 20,
+  40, then 60 minutes before the next try. Turned back on after a break, it
+  catches up 32 messages a call.
+- **Chiming in:** one call (150 tokens out) per look, at most one look per group
+  every two minutes and one per new message, only on a short statement and never
+  within three minutes of his last message. A follow-up is a look too.
+- The notes his answers carry ride inside the normal reply's
+  `CONTEXT_MAX_TOKENS`.
+
+The pre-V4 importer (`scripts/seed_dale_history.py`) is owner-run and calls
+nothing without `--apply`. With it: one embedding request per 100 retained
+messages that have no vector, and one low-cost call per 240 messages (up to
+240 lines of 320 characters in, 600 tokens out, one retry when the reply isn't
+a notes list), in every group with memory on that isn't commands-only, banter
+on or off.
 
 ## Outbound fetches
 

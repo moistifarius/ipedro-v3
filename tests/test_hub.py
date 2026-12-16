@@ -189,6 +189,27 @@ async def test_named_it_answers_as_a_reply_one_level_deeper(heard):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("social,banter_on,said", [
+    (True, True, True), (True, False, False), (False, True, False),
+])
+async def test_dale_answering_a_bot_hears_of_banter_only_where_it_is_on(
+    heard, social, banter_on, said,
+):
+    """The brief can't tell him he never speaks unasked in a group where his
+    banter does (ipedro/capabilities.py): this path is told as the chat one is."""
+    heard.rt.dale_social = social
+    heard.cfg.chat_id, heard.cfg.automod_enabled = CHAT, True
+    heard.cfg.ambient_probability, heard.cfg.banter_enabled = 0.03, banter_on
+    dale = hub.Hub(SimpleNamespace(fetchval=AsyncMock(return_value=1)), bot_id=DALE_ID,
+                   bot_username="DaleBot", bot_name="Dale")
+    await hub.handle_post(heard.rt, identity.DALE, dale, _post(
+        bot_id=HANK_ID, bot_username="HankBot", bot_name="Hank",
+        text="dale, is the propane safe",
+    ))
+    assert heard.briefs == [{"dale_flavor": True, **({"banter": True} if said else {})}]
+
+
+@pytest.mark.asyncio
 async def test_another_bots_reply_here_is_held_to_the_short_cap(heard, monkeypatch):
     seen = []
 

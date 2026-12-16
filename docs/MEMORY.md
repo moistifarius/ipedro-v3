@@ -34,7 +34,13 @@ added with `/newbot` has its own, `ipedro_bot_<id>`, on the same server.)
 4. **Embeddings** (`embeddings`). Each message, summary, and fact is
    embedded with `OPENAI_EMBEDDING_MODEL` (at `OPENAI_EMBEDDING_DIM`
    dimensions; a model that returns another size is refused with one
-   clear error). When a new user message arrives, we embed it and pull the
+   clear error). Messages are embedded in the background: each one is
+   queued (`messages.index_after`) and every bot process runs an indexer
+   that takes them one at a time, so a reply never waits on it. A message
+   picked up but not finished (a crash, a failed call) is retried ten
+   minutes later, and a vector is stored only if the message is still
+   there, unchanged, in a chat that still has memory on. When a reply is
+   due, we embed the message being answered and pull the
    top-`SEMANTIC_RETRIEVAL_K` cosine-similar memories to inject into the
    prompt. The similarity floor is **0.25 and fixed in code**
    (`memory/context_builder.py`), not an environment setting.
@@ -51,6 +57,53 @@ Alongside these, `media_library` keeps the pictures people post (described
 by a vision model) so they can be sent back, and `activity_log` keeps the
 "why did / didn't it reply" records the bot reads when asked
 (`ACTIVITY_RETENTION_DAYS`, 90 by default).
+
+## Dale's notebook (banter)
+
+Only Dale, only in groups with `memory` and `banter` on (banter is off until an
+admin turns it on). There he keeps notes of his own on top of the layers
+above:
+
+- **`dale_notes`**: short notes about the group, each pointing at the message
+  it came from. From a member's own line: an episode, a running bit (`lore`),
+  how they get on with him (`relationship`), or a plan he could ask about later
+  (`followup`, due 6 to 336 hours on). From his own lines: his opinions,
+  interests and predictions. A low-cost model call (`REFLECT` in
+  `ipedro/social_memory.py`) writes them from the latest stretch of chat: at
+  most one call per group per five minutes, once ten new messages are waiting
+  or the newest is 15 minutes old, up to 32 messages and six new or changed
+  notes per call. It keeps the newest 150 per group (follow-ups still to be
+  asked first).
+- **Feedback on his lines**: `messages.dale_mode` marks his answers and his
+  interjections, `messages.dale_engaged` a reply to one (or someone repeating
+  it), `messages.dale_rejected` a "bad bot" or a short telling-off, and
+  `dale_reactions` the reactions people leave on them.
+- **`dale_state`**: per group, how far the notebook has read and when he last
+  looked for a chance to chime in, chimed in, and followed up.
+
+The notes and how his recent lines went are shown to the model as quoted data
+when he answers in that group (up to eight notes, most relevant first), when he
+decides whether to chime in, and when the notebook is updated. A note whose
+source line was marked unwelcome is not used. `/fixname` and `/unlearn` reach
+the notes too.
+
+**Banter off means no learning:** nothing is added to the notebook, no reaction
+or reply to his lines is recorded, and his answers aren't marked; notes already
+there stay stored, unused. Turned back on, the notebook picks up where it last
+stopped and works through what was said since, 32 messages a call (in a group
+it never ran in, it starts from the latest 32). The one exception is the
+owner-run importer (`scripts/seed_dale_history.py`): it writes notes from
+retained pre-V4 messages in every group with memory on that isn't
+commands-only, whatever its banter setting (it stops adding at 120 notes in a
+group), and fills in missing message embeddings.
+See [`UNRAID.md`](UNRAID.md) for how to run it and what it costs.
+
+## Group history search
+
+Dale can also look up what was actually said in a group, from `messages`
+(only lines with a Telegram message id, said before the question, in that
+group, with memory on). What it can and can't find is in
+[`COMMANDS.md`](COMMANDS.md#asking-dale-about-the-groups-past).
 
 ## What members' text is, to the model
 
@@ -114,7 +167,8 @@ replies deep and one every 20 seconds per chat. `bot_posts` keeps a day.
 
 Use `/memory_wipe [chat_id] [facts]` (bot admins, in a DM): it clears the
 messages, summaries, embeddings and picture library for that chat, and the
-facts too with `facts`. By hand:
+facts too with `facts`. Dale's notes, the feedback on his lines and how far his
+notebook has read go with the messages they point at. By hand:
 
 ```sql
 DELETE FROM embeddings    WHERE chat_id = <id>;

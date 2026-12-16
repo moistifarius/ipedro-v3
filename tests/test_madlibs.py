@@ -1007,11 +1007,17 @@ async def test_the_command_alone_and_with_stop():
 
 
 def test_the_command_is_in_the_menu_and_the_help_and_the_docs():
+    from pathlib import Path
+
     from ipedro.handlers.basics import HELP_TEXT_PUBLIC
 
     assert any(c.name == "/madlibs" for c in COMMANDS)
     assert "/madlibs" in HELP_TEXT_PUBLIC
     assert "Mad Libs" in capabilities._CAN
+    root = Path(__file__).resolve().parent.parent
+    for doc in ("README.md", "docs/COMMANDS.md"):
+        assert "/madlibs" in (root / doc).read_text(), doc
+    assert "**Mad Libs**" in (root / "README.md").read_text()     # in the highlights
 
 
 # ── in the chat ──────────────────────────────────────────────────────────────

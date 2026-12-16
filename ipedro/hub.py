@@ -324,6 +324,7 @@ async def handle_post(rt, ident, hub: Hub, post: Post) -> None:
     """Another bot said something in a group. Remember it if this bot is
     in that chat; answer it if it was meant for this bot and the loop
     rules allow."""
+    from ipedro import banter
     from ipedro.bot_messages import track
     from ipedro.capabilities import capability_brief
     from ipedro.memory.context_builder import build_context
@@ -383,6 +384,11 @@ async def handle_post(rt, ident, hub: Hub, post: Post) -> None:
             # Said only where videos really are watched, like the chat path.
             **({"video": True} if (
                 getattr(cfg, "vision_enabled", False) and vision.watching(rt)
+            ) else {}),
+            # Said only where Dale's banter can speak up here, like the chat path.
+            **({"banter": True} if (
+                getattr(rt, "dale_social", False) and ident.dale_flavor
+                and banter.enabled(cfg)
             ) else {}),
         ),
         terse=ident.terse,

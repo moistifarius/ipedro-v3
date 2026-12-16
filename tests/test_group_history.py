@@ -313,3 +313,24 @@ async def test_history_is_a_memory_feature_not_a_banter_one(
     await _handler(rt)(first)
     assert "June 28, 2026" in _sent(first) and "First message on file" in _sent(first)
     rt.openai.chat_with_tools.assert_not_awaited()
+
+
+def test_the_documented_limits_match_the_code():
+    """docs/COMMANDS.md ("Asking Dale about the group's past") and README.md."""
+    import inspect
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    docs = " ".join((root / "docs" / "COMMANDS.md").read_text().split())
+    readme = " ".join((root / "README.md").read_text().split())
+    assert "self.calls > 4" in inspect.getsource(history.GroupHistory.lookup)
+    assert "LIMIT 6" in inspect.getsource(history.GroupHistory._search)
+    assert "words[:180]" in inspect.getsource(history.GroupHistory.first_reply)
+    assert "m.message_id IS NOT NULL" in history._BASE and "cfg.memory_enabled" in history._BASE
+    for needle in ("Up to four searches per answer, six matches each",
+                   "up to 180 characters of the message", "with no model call",
+                   "it has no Telegram message ids", "if nothing turns up he says he can't verify it",
+                   "any other question gets his own answer"):
+        assert needle in docs, needle
+    assert "including older messages imported into the group" not in readme
+    assert "anything else gets his own answer" in readme

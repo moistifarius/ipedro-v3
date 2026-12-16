@@ -468,6 +468,25 @@ def test_another_bots_help_is_in_its_own_name():
         assert word not in lowered, word
 
 
+@pytest.mark.asyncio
+async def test_dales_help_in_a_group_is_a_card_and_commands_is_the_full_list():
+    """docs/COMMANDS.md says so. The card only claims learning from reactions
+    where it happens: banter is off until an admin turns it on."""
+    rt = _rt_with()
+    rt.command_log = SimpleNamespace(add=AsyncMock())
+    help_ = next(h.callback for h in basics.build_router(rt).observers["message"].handlers
+                 if h.callback.__name__ == "help_")
+    card, full, dm = _msg(text="/help"), _msg(text="/commands"), _msg(text="/help")
+    dm.chat.type = "private"
+    for msg in (card, full, dm):
+        await help_(msg)
+    card_text, = _sent_texts(card)
+    assert "Full list /commands" in card_text
+    assert "With banter on I learn from reactions" in card_text
+    assert _sent_texts(full) == [basics.HELP_TEXT_PUBLIC]
+    assert _sent_texts(dm) == [basics.HELP_TEXT_PUBLIC]
+
+
 def test_start_text():
     assert "Rusty Shackleford" in basics.start_text()
     assert basics.start_text(HANK) == "Hank here. Type /help for commands."

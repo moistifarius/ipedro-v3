@@ -1457,6 +1457,7 @@ def build_router(rt: Runtime) -> Router:
                     dale_flavor=ident.dale_flavor, can_relay=asker is not None,
                     video=cfg.vision_enabled and vision.watching(rt),
                     advisor=advisor_on,
+                    banter=social_group and banter.enabled(cfg),
                 ),
                 terse=ident.terse,
             )
