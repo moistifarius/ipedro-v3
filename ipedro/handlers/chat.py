@@ -869,15 +869,34 @@ def build_router(rt: Runtime) -> Router:
                     await _record_bot_turn(rt, cfg, msg.chat.id, made)
                 return
 
+        tagged = _has_bot_mention(msg, bot_username)
         incoming = IncomingMessage(
             text=typed,
-            has_mention_of_bot=(
-                _has_bot_mention(msg, bot_username) or _mentions_pedro(typed, ident)
-            ),
+            has_mention_of_bot=tagged or _mentions_pedro(typed, ident),
             is_reply_to_bot=_is_reply_to_bot(msg, bot_id),
             is_command=False,
             chat_type=msg.chat.type,
         )
+
+        # Keep explicit invitations distinct from a guessed follow-up. Only
+        # a direct request can cause a group file to be posted back.
+        direct = incoming.has_mention_of_bot or incoming.is_reply_to_bot
+        in_group = msg.chat.type in ("group", "supergroup")
+        if in_group and cfg.response_policy in ("mention", "ambient"):
+            parent = getattr(msg.reply_to_message, "from_user", None)
+            other_reply = not direct and parent and parent.id not in (bot_id, from_user_id)
+            # "Michael send the picture of Dale" mentions Dale as a subject.
+            # An explicit Telegram mention of this bot still takes priority.
+            other_name = not tagged and not ident.name_re.match(typed.lstrip()) and (
+                await addressed.aimed_elsewhere(
+                    rt.db, msg.chat.id, typed, memory_enabled=cfg.memory_enabled,
+                )
+            )
+            if other_reply or other_name:
+                await _log_activity(rt, msg.chat.id, "no_reply", "addressed to another member")
+                if cfg.memory_enabled:
+                    await maybe_summarize(rt.memory, rt.openai, rt.settings, msg.chat.id)
+                return
 
         # Nobody said his name and nobody hit reply, but they may still be
         # talking to him — "why?" right after he spoke, a "you" that means
@@ -1205,7 +1224,7 @@ def build_router(rt: Runtime) -> Router:
         # chat's library. A miss sends nothing and falls through: the reply
         # below says so in his own voice rather than a canned line.
         recall_miss = False
-        if cfg.memory_enabled and media_library.detect_recall(typed):
+        if cfg.memory_enabled and (direct or not in_group) and media_library.detect_recall(typed):
             if await media_library.recall(rt, msg, cfg, typed):
                 return
             recall_miss = True

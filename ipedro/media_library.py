@@ -27,7 +27,6 @@ from aiogram.types import Message
 
 from ipedro.bot_messages import track
 from ipedro.memory.context_builder import _humanize_span
-from ipedro.personas import persona_for_chat
 from ipedro.vision import Media
 
 log = logging.getLogger(__name__)
@@ -218,30 +217,25 @@ def _ago(when: datetime | None) -> str:
                           suffix=" ago")
 
 
-async def _caption(rt, row: dict, chat_id: int) -> str:
-    """One in-character line to go with the picture; a plain fallback if
-    the model is out."""
-    who = row.get("posted_by_name") or "somebody"
-    plain = f"{who}, {_ago(row.get('created_at'))}."
-    try:
-        line = await rt.openai.cheap_chat(
-            [
-                {"role": "system",
-                 "content": await persona_for_chat(getattr(rt, "chats", None), chat_id)},
-                {"role": "user", "content": (
-                    f"You are sending back a {row.get('kind', 'picture')} "
-                    f"that {who} posted in this chat {_ago(row.get('created_at'))}. "
-                    f"It shows: {row.get('description', '')[:300]}\n\n"
-                    "Write ONE short line to go with it, in character, "
-                    "under 20 words. Output only the line."
-                )},
-            ],
-            max_tokens=60, chat_id=chat_id,
-        )
-    except Exception as exc:                      # pragma: no cover - defensive
-        log.info("recall caption failed in %s: %s", chat_id, exc)
-        line = None
-    return (line or "").strip() or plain
+def _caption(row: dict) -> str:
+    """Resharing a saved file needs only its provenance, never a model reply."""
+    who = " ".join((row.get("posted_by_name") or "somebody").split())[:80]
+    return f"{who}, {_ago(row.get('created_at'))}."
+
+
+def _requested_kinds(query: str) -> tuple[str, ...]:
+    # Use the first media noun: "a screenshot of the video" is a still.
+    match = _MEDIA_RE.search(query)
+    if not match:
+        return ()
+    noun = match.group().lower().removesuffix("s")
+    if noun in ("video", "clip"):
+        return ("video", "video note")
+    if noun in ("gif", "sticker"):
+        return (noun,)
+    if noun == "meme":
+        return ()
+    return ("photo", "image")
 
 
 async def send(rt, msg: Message, row: dict, caption: str | None) -> Message | None:
@@ -269,10 +263,10 @@ async def send(rt, msg: Message, row: dict, caption: str | None) -> Message | No
         )
     except Exception as exc:
         log.warning("re-sending stored %s failed: %s", kind, exc)
-    if kind == "photo":
+    if kind in ("photo", "video", "video note"):
         return None
     # Rows filed before the original file's id was kept hold the THUMBNAIL's
-    # id, which Telegram refuses as a gif/video/sticker/document but sends
+    # id, which Telegram refuses as a gif/sticker/document but sends
     # fine as a photo. A still frame beats "nothing saved matches that".
     try:
         return await msg.reply_photo(
@@ -290,13 +284,14 @@ async def recall(rt, msg: Message, cfg, query: str) -> bool:
     reply say so in the bot's own voice rather than a canned line.
     """
     chat_id = msg.chat.id
-    candidates = await search(rt, chat_id, query, k=3)
-    best = candidates[0] if candidates else None
+    kinds = _requested_kinds(query)
+    candidates = await search(rt, chat_id, query, k=12 if kinds else 3)
+    best = next((r for r in candidates if not kinds or r["kind"] in kinds), None)
     if best is None or (
         best["similarity"] is not None and best["similarity"] < _MIN_SIMILARITY
     ):
         return False
-    caption = await _caption(rt, best, chat_id)
+    caption = _caption(best)
     sent = await send(rt, msg, best, caption if best.get("kind") != "sticker" else None)
     if sent is None:
         return False

@@ -9,8 +9,8 @@ ignoring people.
 
 Three layers, cheapest first:
 
-  * he just personally replied to someone, and it's their turn: certain,
-    for free, whatever they say back — a thanks, a correction ("i was
+  * after checking for a switch to another addressee, give the person
+    he just answered the next turn for free. A thanks, a correction ("i was
     being sarcastic asshole"), a flat "fuck off" carry no opener, no
     "you", often no question either, so this is the one case worth
     tracking by WHO he was just talking to, not by pattern-matching what
@@ -117,7 +117,7 @@ def _is_next_line(chat_id: int) -> bool:
 def is_his_turn(chat_id: int, user_id: int | None) -> bool:
     """He just personally replied to THIS person — it's their turn.
 
-    Whatever they say back is aimed at him, no matter what it says: a
+    After excluding explicit changes of addressee, presume a reply: a
     thanks, a correction, a flat "fuck off". No regex, no classifier, no
     gamble. This is the case free-layer patterns keep missing — a real
     reaction carries no opener, no "you", often not even a question of
@@ -182,6 +182,43 @@ _ROOM_QUESTION_RE = re.compile(
 # "@someone …" — aimed at a named person who is not the bot (an @ of the
 # bot itself is caught upstream by the mention check).
 _AT_SOMEONE_RE = re.compile(r"^\s*@\w+")
+
+
+# A name followed by a request, a question or a vocative comma. Check only
+# plausible addresses against this group's speakers. "Michael sent a video"
+# is a statement about him, not a request to him.
+_NAMED_TURN = re.compile(
+    r"^(?:(?:hey|yo|ok|okay)[,\s]+)?(?P<name>[^\W\d_][\w'’-]{0,39})"
+    r"(?:\s*[,!:]\s*|\s+(?:(?:please|pls|plz)\s+)?"
+    r"(?:send|show|give|post|share|drop|tell|find|grab|get|take|film|record|"
+    r"check|look|try|call|text|stop|help|can|could|would|will|should|do|"
+    r"did|are|have|what|whats|when|where|how|why|you|your|thoughts)\b)",
+    re.IGNORECASE,
+)
+
+
+async def aimed_elsewhere(db, chat_id: int, text: str, *, memory_enabled: bool) -> bool:
+    """Run before both the personal follow-up shortcut and ambient banter."""
+    text = text.removeprefix("[voice transcript] ").strip()
+    if _AT_SOMEONE_RE.match(text):
+        return True
+    match = _NAMED_TURN.match(text)
+    if not match or not memory_enabled:
+        return False
+    try:
+        return bool(await db.fetchval("""
+            SELECT EXISTS (
+                SELECT 1 FROM users u
+                WHERE NOT u.is_bot AND (lower(split_part(trim(u.first_name), ' ', 1))=lower($2)
+                    OR lower(u.username)=lower($2))
+                  AND EXISTS (SELECT 1 FROM messages m WHERE m.chat_id=$1
+                              AND m.role='user' AND m.user_id=u.user_id)
+            )
+        """, chat_id, match["name"]))
+    except Exception:
+        # Don't interrupt a possible direct exchange if we couldn't check.
+        log.warning("Could not check group addressee")
+        return True
 
 
 def quick_verdict(

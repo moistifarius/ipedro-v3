@@ -216,8 +216,9 @@ async def test_a_confident_match_is_sent_with_a_caption_and_remembered(monkeypat
     msg = _tg_msg()
     assert await lib.recall(rt, msg, _cfg(), "send that pic of the grill") is True
     msg.reply_photo.assert_awaited_once_with(
-        "file3", caption="Filed under evidence.", disable_notification=True,
+        "file3", caption="Matt, about 1 hour ago.", disable_notification=True,
     )
+    rt.openai.cheap_chat.assert_not_awaited()
     recorded = rt.memory.record_message.await_args.kwargs
     assert recorded["role"] == "assistant" and "sent back a saved photo" in recorded["content"]
     assert recorded["message_id"] == 55
@@ -253,15 +254,16 @@ async def test_each_kind_uses_its_own_send(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_caption_falls_back_to_plain_when_the_model_is_out(monkeypatch):
+async def test_saved_media_uses_posting_details_without_a_model_caption(monkeypatch):
     rt = _rt()
-    rt.openai.cheap_chat = AsyncMock(return_value=None)
+    rt.openai.cheap_chat = AsyncMock(return_value="I can’t help with this fabricated context.")
     monkeypatch.setattr(lib, "search", AsyncMock(return_value=[
         {**_row(3, "a grill", ago_min=3 * 24 * 60), "similarity": 0.9},
     ]))
     msg = _tg_msg()
     await lib.recall(rt, msg, _cfg(memory=False), "send it")
     caption = msg.reply_photo.await_args.kwargs["caption"]
+    rt.openai.cheap_chat.assert_not_awaited()
     assert caption.startswith("Matt,") and "day" in caption
 
 
@@ -349,15 +351,15 @@ async def test_a_row_filed_with_a_thumbnail_id_still_sends_a_still(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_if_even_the_still_is_refused_it_is_a_miss(monkeypatch):
+async def test_rejected_video_does_not_fall_back_to_a_still(monkeypatch):
     rt = _rt()
     monkeypatch.setattr(lib, "search", AsyncMock(return_value=[
         {**_row(3, "a dog", kind="video"), "similarity": 0.9},
     ]))
     msg = _tg_msg()
     msg.reply_video = AsyncMock(side_effect=RuntimeError("no"))
-    msg.reply_photo = AsyncMock(side_effect=RuntimeError("no"))
     assert await lib.recall(rt, msg, _cfg(memory=False), "send it") is False
+    msg.reply_photo.assert_not_awaited()
 
 
 # ── through on_message ───────────────────────────────────────────────────────
@@ -478,3 +480,100 @@ async def test_pics_lists_recent_with_who_and_when(monkeypatch):
     await _cmd(rt, "pics")(msg)
     out = msg.reply.await_args.args[0]
     assert "Matt" in out and "a propane grill" in out and "hour" in out
+
+
+@pytest.mark.parametrize("text", [
+    "Michael send me a video of the parade passing your house",
+    "hey michael, can you send that clip?",
+    "Michael, what do you think?",
+    "@michael send me the screenshot",
+    "Michael send that picture of Dale",
+])
+async def test_switching_addressee_ends_personal_turn(monkeypatch, text):
+    from ipedro import addressed
+
+    rt, _ = _chat_rt(monkeypatch)
+    rt.dale_social = True
+    async def fetchval(sql, *args):
+        if "FROM users u" in sql:
+            assert args[0] == 42
+            return args[1].lower() == "michael"
+        return 0
+    rt.db.fetchval = fetchval
+    monkeypatch.setattr(lib, "recall", AsyncMock(return_value=True))
+    monkeypatch.setattr(chat.banter, "consider", AsyncMock())
+    addressed.note_bot_reply(42, replied_to_user_id=7)
+    msg = _msg(text=text, user_id=7)
+    try:
+        await _handler(rt)(msg)
+    finally:
+        addressed.reset()
+    lib.recall.assert_not_awaited()
+    chat.banter.consider.assert_not_awaited()
+    rt.openai.cheap_completion.assert_not_awaited()
+    rt.openai.chat.assert_not_awaited()
+    msg.reply.assert_not_awaited()
+    rt.memory.record_message.assert_awaited_once()
+
+
+async def test_reply_to_a_member_does_not_get_hijacked(monkeypatch):
+    from ipedro import addressed
+
+    rt, _ = _chat_rt(monkeypatch)
+    rt.dale_social = True
+    monkeypatch.setattr(chat.banter, "consider", AsyncMock())
+    addressed.note_bot_reply(42, replied_to_user_id=7)
+    parent = _msg(text="here it is", user_id=8)
+    try:
+        await _handler(rt)(_msg(text="why?", reply_to=parent, user_id=7))
+    finally:
+        addressed.reset()
+    chat.banter.consider.assert_not_awaited()
+    rt.openai.chat.assert_not_awaited()
+
+
+async def test_inferred_followup_cannot_resend_a_file(monkeypatch):
+    from ipedro import addressed
+
+    rt, _ = _chat_rt(monkeypatch)
+    monkeypatch.setattr(lib, "recall", AsyncMock(return_value=True))
+    addressed.note_bot_reply(42, replied_to_user_id=7)
+    try:
+        await _handler(rt)(_msg(text="send me a video of that plane", user_id=7))
+    finally:
+        addressed.reset()
+    lib.recall.assert_not_awaited()
+
+
+@pytest.mark.parametrize("query,kind", [
+    ("send the video of the plane", "video"),
+    ("send me that clip", "video note"),
+    ("show me the photo of the plane", "image"),
+    ("resend the sticker", "sticker"),
+])
+async def test_explicit_kind_wins_over_a_closer_wrong_kind(monkeypatch, query, kind):
+    rt = _rt()
+    wrong = "video" if kind == "image" else "photo"
+    monkeypatch.setattr(lib, "search", AsyncMock(return_value=[
+        {**_row(1, "a plane", kind=wrong), "similarity": .95},
+        {**_row(2, "a plane", kind=kind), "similarity": .8},
+    ]))
+    msg = _tg_msg()
+    assert await lib.recall(rt, msg, _cfg(), query)
+    expected = {"video": msg.reply_video, "video note": msg.reply_video_note,
+                "image": msg.reply_document, "sticker": msg.reply_sticker}
+    assert expected[kind].await_args.args[0] == "file2"
+    msg.reply_photo.assert_not_awaited()
+
+
+async def test_no_still_substitution_for_video(monkeypatch):
+    rt, msg = _rt(), _tg_msg()
+    monkeypatch.setattr(lib, "search", AsyncMock(return_value=[
+        {**_row(1, "plane", kind="photo"), "similarity": .95},
+    ]))
+    assert not await lib.recall(rt, msg, _cfg(), "send the plane video")
+    lib.search.return_value = [{**_row(2, "plane", kind="video"), "similarity": .9}]
+    msg.reply_video.side_effect = RuntimeError("stale thumbnail")
+    assert not await lib.recall(rt, msg, _cfg(), "send the plane video")
+    msg.reply_photo.assert_not_awaited()
+    rt.openai.cheap_chat.assert_not_awaited()
