@@ -285,3 +285,17 @@ async def test_history_recovers_format_and_keeps_failed_batch_pending(group, mon
     assert await history.seed_batch(rt.db, rt.openai, chat, before) == 1
     assert ai.await_count == 4
     assert await history.seed_batch(rt.db, rt.openai, chat, before) == 0
+
+
+async def test_plain_addressee_only_counts_in_their_own_group(group):
+    from ipedro.addressed import aimed_elsewhere
+    await group.db.execute("""
+        INSERT INTO users(user_id,first_name,username) VALUES (77,'Robin Smith','birdwatch')
+    """)
+    await group.memory.record_message(chat_id=-7654, message_id=8, role="user",
+                                      user_id=77, content="Hi", do_embed=False)
+    for line in ("robin send me that video", "Hey Robin, thoughts?", "birdwatch can you help?"):
+        assert await aimed_elsewhere(group.db, -7654, line, memory_enabled=True)
+        assert not await aimed_elsewhere(group.db, -7655, line, memory_enabled=True)
+        assert not await aimed_elsewhere(group.db, -7654, line, memory_enabled=False)
+    assert not await aimed_elsewhere(group.db, -7654, "Robin sent that video", memory_enabled=True)
