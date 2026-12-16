@@ -186,3 +186,130 @@ async def test_chat_type_rechecked_in_sql(archive):
     search, _ = archive
     await search.db.execute("UPDATE chats SET type='private'")
     assert await search.first_reply("all") == history.MISS
+
+
+# ── an empty search costs him his answer only when they asked for proof ─────
+
+ZEBRAS = "Zebras are horses in prison clothes, and I won't be told otherwise."
+NOTHING = "No matching saved messages. This does not prove it never happened."
+
+
+def _asking(search, msg, monkeypatch, question, *, look, answer):
+    """The real handler over the archive, with a model that runs one search
+    (`look`) and then answers `answer`. Returns the runtime and what each
+    search told the model."""
+    msg.text = question
+    rt, _ = _group_rt(monkeypatch)
+    rt.dale_social = True
+    rt.db = search.db
+    rt.openai.supports_tools = True
+    rt.settings.owner_id = 11
+    told = []
+
+    async def model(messages, *, tools, run_tool, **kwargs):
+        assert history.NAME in {t["name"] for t in tools}
+        told.append(await run_tool(history.NAME, look))
+        return answer
+
+    rt.openai.chat_with_tools = AsyncMock(side_effect=model)
+    return rt, told
+
+
+def _sent(msg):
+    return (msg.reply.await_args or msg.answer.await_args).args[0]
+
+
+async def test_an_ordinary_question_keeps_his_answer_after_an_empty_search(archive, monkeypatch):
+    """The reported case: he looked, found nothing, answered in his own voice,
+    and the "can't verify" line went out instead."""
+    search, msg = archive
+    rt, told = _asking(search, msg, monkeypatch, "dale what do you think about zebras?",
+                       look={"query": "zebra"}, answer=ZEBRAS)
+    await _handler(rt)(msg)
+    assert told == [(NOTHING, False)]
+    assert _sent(msg) == ZEBRAS
+
+
+async def test_asking_for_proof_with_nothing_on_file_gets_the_miss_line(archive, monkeypatch):
+    search, msg = archive
+    rt, told = _asking(search, msg, monkeypatch, "Dale who first mentioned zebras?",
+                       look={"query": "zebra", "order": "oldest"}, answer="Pat did, back in June.")
+    await _handler(rt)(msg)
+    assert told == [(NOTHING, False)]
+    assert _sent(msg) == history.MISS
+
+
+class _ArchiveDown:
+    """The real database, with every archive read failing (a dropped
+    connection). The archive only ever reads through fetch."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    async def fetch(self, *args):
+        raise ConnectionResetError("connection lost")
+
+
+@pytest.mark.parametrize("question, sent", [
+    ("Dale who first mentioned walnut?",
+     "I can't open the archive right now. Try me again in a minute."),
+    ("dale what do you think about walnut desks?", "Never trusted a walnut desk."),
+])
+async def test_a_failed_lookup_says_so_only_when_they_asked_for_proof(
+        archive, monkeypatch, question, sent):
+    search, msg = archive
+    rt, told = _asking(search, msg, monkeypatch, question,
+                       look={"query": "walnut"}, answer="Never trusted a walnut desk.")
+    rt.db = _ArchiveDown(search.db)
+    await _handler(rt)(msg)
+    assert told == [("Search unavailable. Say you can't verify this right now.", True)]
+    assert _sent(msg) == sent
+
+
+@pytest.mark.parametrize("question, sent", [
+    ("Dale what did Pat say in this group about walnut?",
+     "I've got more than one person by that name. Which @handle or full name?"),
+    ("Dale what does Pat think of walnut desks?", "Which Pat? I know two."),
+])
+async def test_a_name_that_fits_two_people_asks_which_only_when_they_asked_for_proof(
+        archive, monkeypatch, question, sent):
+    search, msg = archive
+    rt, told = _asking(search, msg, monkeypatch, question,
+                       look={"speaker": "Pat", "query": "walnut"}, answer="Which Pat? I know two.")
+    await _handler(rt)(msg)
+    assert told == [("Several people match. Ask for a full name or @handle.", True)]
+    assert _sent(msg) == sent
+
+
+@pytest.mark.parametrize("banter_on", [False, True])
+@pytest.mark.parametrize("policy, question, reply_to_him", [
+    ("mention", "Who first mentioned walnut?", True),
+    ("mention", "Dale who first mentioned walnut?", False),
+    ("always", "Who first mentioned walnut?", False),
+])
+async def test_history_is_a_memory_feature_not_a_banter_one(
+        archive, monkeypatch, banter_on, policy, question, reply_to_him):
+    """Dale in a group, asked (or a chat set to always), memory on, tools on:
+    the search runs and its answer goes out, with banter off as with it on."""
+    search, msg = archive
+    await search.db.execute("UPDATE chat_config SET banter_enabled=$1", banter_on)
+    rt, told = _asking(search, msg, monkeypatch, question,
+                       look={"order": "oldest", "query": "walnut"}, answer="Pat, back in June.")
+    cfg = rt.chats.get_config.return_value
+    cfg.chat_id, cfg.banter_enabled, cfg.response_policy = -7654, banter_on, policy
+    if not reply_to_him:
+        msg.reply_to_message = None
+    await _handler(rt)(msg)
+    assert told[0][1] is False and "I built a walnut desk." in told[0][0]
+    assert _sent(msg) == "Pat, back in June."
+
+    first = _reply("dale whats the earliest thing you remember",
+                   quoted=_bare(text="hi", from_user=_from(1)))
+    first.chat.id = -7654
+    rt.openai.chat_with_tools.reset_mock()
+    await _handler(rt)(first)
+    assert "June 28, 2026" in _sent(first) and "First message on file" in _sent(first)
+    rt.openai.chat_with_tools.assert_not_awaited()

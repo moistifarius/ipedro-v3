@@ -1513,7 +1513,11 @@ def build_router(rt: Runtime) -> Router:
                     run_tool=_run_tool, max_tokens=ident.reply_tokens,
                     chat_id=msg.chat.id, **advisor_kw,
                 )
-                if archive and (archive.calls or verify) and not archive.refs and not relayed:
+                # The canned line stands in for his answer only when they asked
+                # for proof and none was found (or the archive was down, or the
+                # name fits two people). Any other question keeps his answer:
+                # the tool already told him an empty search proves nothing.
+                if verify and not archive.refs and not relayed:
                     return archive.miss
                 return result
             if verify:
