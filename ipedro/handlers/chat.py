@@ -15,8 +15,8 @@ from aiogram import F, Router
 from aiogram.types import BufferedInputFile, Message, ReactionTypeEmoji
 
 from ipedro import (
-    addressed, banter, gif_reaction, identity, introspection, madlibs, media_library,
-    poll_maker, relay, reverser, vision,
+    addressed, banter, gif_reaction, history, identity, introspection, madlibs,
+    media_library, poll_maker, relay, reverser, vision,
 )
 from ipedro.bot_messages import track
 from ipedro.capabilities import capability_brief
@@ -1392,31 +1392,44 @@ def build_router(rt: Runtime) -> Router:
             and callable(advisor_check) and advisor_check()
         )
 
+        archive = None
+        first = None
+        if social_group and persona_override is None and (invited or cfg.response_policy == "always"):
+            first = history.first_request(typed)
+            if cfg.memory_enabled:
+                archive = history.GroupHistory(rt, msg)
+
+        verify = bool(archive and history.needs_evidence(typed))
         subject = f"{text}\n{reference[:1200]}" if reference else text
-        social_context = None
-        if social_group and cfg.memory_enabled and not persona_override:
-            social_context = await banter.voice(rt, msg.chat.id, from_user_id, subject)
-        ctx = await build_context(
-            store=rt.memory,
-            settings=rt.settings,
-            chat_id=msg.chat.id,
-            persona=cfg.persona,
-            persona_custom=cfg.persona_custom,
-            latest_user_text=text, recall_query=subject, social_context=social_context,
-            latest_user_name=(
-                display_name(msg.from_user) if msg.from_user else None
-            ),
-            extra_system=extra,
-            memory_enabled=cfg.memory_enabled,
-            persona_override=persona_override,
-            capabilities=capability_brief(
-                cfg, check_records=tools_on, all_chats=owner_dm,
-                dale_flavor=ident.dale_flavor, can_relay=asker is not None,
-                video=cfg.vision_enabled and vision.watching(rt),
-                advisor=advisor_on,
-            ),
-            terse=ident.terse,
-        )
+        if not first:
+            social_context = None
+            if social_group and cfg.memory_enabled and not persona_override:
+                social_context = await banter.voice(rt, msg.chat.id, from_user_id, subject)
+            if archive and tools_on:
+                extra = "\n\n".join(filter(None, (extra, history.BRIEF)))
+                if verify:
+                    extra += "\nThis question requires a search_chat_history lookup before you answer."
+            ctx = await build_context(
+                store=rt.memory,
+                settings=rt.settings,
+                chat_id=msg.chat.id,
+                persona=cfg.persona,
+                persona_custom=cfg.persona_custom,
+                latest_user_text=text, recall_query=subject, social_context=social_context,
+                latest_user_name=(
+                    display_name(msg.from_user) if msg.from_user else None
+                ),
+                extra_system=extra,
+                memory_enabled=cfg.memory_enabled,
+                persona_override=persona_override,
+                capabilities=capability_brief(
+                    cfg, check_records=tools_on, all_chats=owner_dm,
+                    dale_flavor=ident.dale_flavor, can_relay=asker is not None,
+                    video=cfg.vision_enabled and vision.watching(rt),
+                    advisor=advisor_on,
+                ),
+                terse=ident.terse,
+            )
         # 500 used to sit here — room for a small essay. The prompt now
         # carries its own judgment on when a reply should run long; this
         # is a backstop against a runaway generation, not the mechanism
@@ -1431,9 +1444,19 @@ def build_router(rt: Runtime) -> Router:
         # minute: keep "typing…" up for it, or the chat looks dead and people
         # ask again (each a full-price call).
         async def _ask() -> str | None:
+            if first:
+                if not archive:
+                    return "Memory's off here. I can't check the earlier messages."
+                return await archive.first_reply(first)
             if tools_on:
                 async def _run_tool(name: str, args: dict) -> tuple[str, bool]:
                     nonlocal relayed
+                    if archive and name == history.NAME:
+                        if relayed:
+                            return "Can't search history in a relay turn.", True
+                        return await archive.lookup(args)
+                    if archive and archive.calls and name == relay.TOOL_NAME:
+                        return "History stays in this chat. Nothing was sent.", True
                     # One per reply: a single model turn can name the tool
                     # several times, and each is a message into someone's chat.
                     if name == relay.TOOL_NAME and relayed:
@@ -1450,15 +1473,21 @@ def build_router(rt: Runtime) -> Router:
                         relayed = True
                     return text, is_error
 
-                return await rt.openai.chat_with_tools(
-                    ctx.messages,
-                    tools=introspection.tools_for(
-                        owner_dm=owner_dm, relay_on=asker is not None,
-                        lookup_on=lookup_on,
-                    ),
+                tools = introspection.tools_for(
+                    owner_dm=owner_dm, relay_on=asker is not None, lookup_on=lookup_on,
+                )
+                if archive:
+                    tools.append(history.TOOL)
+                result = await rt.openai.chat_with_tools(
+                    ctx.messages, tools=tools,
                     run_tool=_run_tool, max_tokens=ident.reply_tokens,
                     chat_id=msg.chat.id, **advisor_kw,
                 )
+                if archive and (archive.calls or verify) and not archive.refs and not relayed:
+                    return archive.miss
+                return result
+            if verify:
+                return history.MISS
             return await rt.openai.chat(
                 ctx.messages, max_tokens=ident.reply_tokens, chat_id=msg.chat.id,
                 **advisor_kw,

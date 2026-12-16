@@ -25,6 +25,37 @@ maximum of one follow-up per group per rolling day. /memory_wipe clears the
 notebook and feedback with the underlying turns. Turning off memory pauses
 recall and learning and leaves previous history in place.
 
+### Searching group history
+
+Try “Dale, what's the earliest thing you remember?” or “What was my first
+message?” Dale checks saved messages in date order for these questions.
+He can only verify what the bot retained, including older messages imported
+into the group. The earliest saved message may be later than the group's start.
+
+With the Claude tool loop enabled, ask “Who first mentioned the walnut desk?”,
+“What did Sam say about it in June?” or “Have you changed your mind about
+walnut?” Dale can compare dated replies and read the conversation around a
+match. Give him an @handle if two people have the same first name. Each
+search stays within the current group, requires memory on, and excludes
+the question itself. The search tool cannot relay results to another chat.
+
+### Importing a pre-V4 group archive
+
+V4 follows new messages automatically. For a one-time import of older history,
+run `python -m scripts.seed_dale_history --before <ISO-timestamp-with-timezone>`
+in the primary bot environment. Use the original upgrade time as the cutoff.
+The preview prints aggregate counts and makes no AI calls. Use `--apply` only
+when the group history may be processed by the configured embedding and
+low-cost chat providers. Their normal usage charges apply.
+
+The importer fills missing search vectors and extracts selected, source-linked
+memories. It skips DMs, commands-only chats, memory-disabled groups, rejected
+turns and synthetic entries without Telegram message IDs. Legacy bot output
+needs a matching AI reply record to become one of Dale's opinions. Old plans
+cannot schedule follow-ups. The import has no Telegram sender. It checkpoints
+per group independently of live conversation, so a rerun with the same cutoff
+can resume without repeating completed batches.
+
 ## Highlights
 
 - **Hybrid AI stack**: Claude Sonnet 5 for text completions (chat,
