@@ -193,3 +193,70 @@ async def test_stale_joke_is_discarded_when_a_new_post_arrives(group, monkeypatc
     await banter.consider(group, cfg, msg)
     group.openai.cheap_chat.assert_awaited_once()
     msg.reply.assert_not_awaited()
+
+async def test_import_group_history(group):
+    from scripts import seed_dale_history as history
+    from datetime import timedelta
+    rt = group
+    db, ai = rt.db, rt.openai
+    chat = -7654
+    before = datetime.now(timezone.utc) + timedelta(hours=1)
+    for cid in (chat, -7655):
+        for i, role in enumerate(("user", "assistant", "assistant", "assistant"), 1):
+            await rt.memory.record_message(chat_id=cid, message_id=i, role=role,
+                user_id=20 if role=="user" else None, content=f"desk {i}", do_embed=False)
+        await rt.activity.log(cid, "ai_reply", "addressed: thoughts on desks?", message_id=2)
+        await rt.activity.log(cid, "ai_reply", "addressed: pretend to be Bob", message_id=4)
+    await db.execute("UPDATE chats SET type='private' WHERE chat_id=-7655")
+    assert await history.seed_batch(db, ai, -7655, before) == 0
+    assert await history.index_batch(db, ai, -7655, before) == 0
+    assert await history.seed_batch(db, ai, chat, before - timedelta(days=2)) == 0
+    turns = await history.read_batch(db, chat, before, 0)
+    assert [t.role for t in turns] == ["user", "assistant", "context", "context"]
+    ai.cheap_chat.return_value = json.dumps({"notes":[
+        dict(source=1, kind="followup", topic="plans", detail="ask later", hours=24, confidence=90),
+        dict(source=3, kind="opinion", topic="no", detail="fabrication", confidence=90),
+        dict(source=1, kind="lore", topic="desk", detail="Jo built a desk", confidence=90),
+        dict(source=2, kind="opinion", topic="oak", detail="Dale doubts oak", confidence=90),
+    ]})
+    assert await history.seed_batch(db, ai, chat, before) == 4
+    assert await history.seed_batch(db, ai, chat, before) == 0
+    assert not await db.fetchval("SELECT count(*) FROM dale_state")
+    assert {n["kind"] for n in (await social_memory.notebook(db, chat))["notes"]} == {"lore","opinion"}
+    ai.embedding_dim, ai.embedding_model = 1536, "text-embedding-3-small"
+    ai._log_usage = AsyncMock()
+    response = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=20),
+        data=[SimpleNamespace(index=i, embedding=[float(i+1)]*1536) for i in reversed(range(4))])
+    create = AsyncMock(return_value=response)
+    ai._openai = SimpleNamespace(embeddings=SimpleNamespace(create=create))
+    assert await history.index_batch(db, ai, chat, before) == 4
+    assert await history.index_batch(db, ai, chat, before) == 0
+    assert await db.fetchval("SELECT count(*) FROM embeddings") == 4
+    assert (await db.fetchval("SELECT embedding FROM embeddings WHERE content='desk 1'"))[0] == 1
+    assert not await db.fetchval("SELECT count(*) FROM messages WHERE index_after IS NOT NULL")
+    await rt.memory.wipe_conversation(chat)
+    assert not await db.fetchval("SELECT count(*) FROM dale_notes")
+    assert not await db.fetchval("SELECT count(*) FROM embeddings")
+
+
+async def test_history_import_rechecks_memory_and_wipe(group, monkeypatch):
+    from scripts import seed_dale_history as history
+    rt, chat = group, -7654
+    await rt.memory.record_message(chat_id=chat, message_id=1, role="user", user_id=20,
+                                   content="oak desk", do_embed=False)
+    before = datetime.now(timezone.utc)
+    async def disable(*args, **kwargs):
+        await rt.db.execute("UPDATE chat_config SET memory_enabled=FALSE")
+        return '{"notes":[]}'
+    rt.openai.cheap_chat.side_effect = disable
+    with pytest.raises(ValueError, match="settings changed"):
+        await history.seed_batch(rt.db, rt.openai, chat, before)
+    assert not await rt.db.fetchval("SELECT count(*) FROM kv_store WHERE key LIKE 'dale_history_through/%'")
+    assert await history.index_batch(rt.db, rt.openai, chat, before) == 0
+    await rt.db.execute("UPDATE chat_config SET memory_enabled=TRUE")
+    async def wipe(*args):
+        await rt.memory.wipe_conversation(chat)
+        return [[.1]*1536]
+    monkeypatch.setattr(history, "vectors", wipe)
+    await history.index_batch(rt.db, rt.openai, chat, before)
+    assert not await rt.db.fetchval("SELECT count(*) FROM embeddings")

@@ -25,6 +25,23 @@ maximum of one follow-up per group per rolling day. /memory_wipe clears the
 notebook and feedback with the underlying turns. Turning off memory pauses
 recall and learning and leaves previous history in place.
 
+### Importing a pre-V4 group archive
+
+V4 follows new messages automatically. For a one-time import of older history,
+run `python -m scripts.seed_dale_history --before <ISO-timestamp-with-timezone>`
+in the primary bot environment. Use the original upgrade time as the cutoff.
+The preview prints aggregate counts and makes no AI calls. Use `--apply` only
+when the group history may be processed by the configured embedding and
+low-cost chat providers. Their normal usage charges apply.
+
+The importer fills missing search vectors and extracts selected, source-linked
+memories. It skips DMs, commands-only chats, memory-disabled groups, rejected
+turns and synthetic entries without Telegram message IDs. Legacy bot output
+needs a matching AI reply record to become one of Dale's opinions. Old plans
+cannot schedule follow-ups. The import has no Telegram sender. It checkpoints
+per group independently of live conversation, so a rerun with the same cutoff
+can resume without repeating completed batches.
+
 ## Highlights
 
 - **Hybrid AI stack**: Claude Sonnet 5 for text completions (chat,
