@@ -25,6 +25,20 @@ maximum of one follow-up per group per rolling day. /memory_wipe clears the
 notebook and feedback with the underlying turns. Turning off memory pauses
 recall and learning and leaves previous history in place.
 
+### Searching group history
+
+Try “Dale, what's the earliest thing you remember?” or “What was my first
+message?” Dale checks saved messages in date order for these questions.
+He can only verify what the bot retained, including older messages imported
+into the group. The earliest saved message may be later than the group's start.
+
+With the Claude tool loop enabled, ask “Who first mentioned the walnut desk?”,
+“What did Sam say about it in June?” or “Have you changed your mind about
+walnut?” Dale can compare dated replies and read the conversation around a
+match. Give him an @handle if two people have the same first name. Each
+search stays within the current group, requires memory on, and excludes
+the question itself. The search tool cannot relay results to another chat.
+
 ### Importing a pre-V4 group archive
 
 V4 follows new messages automatically. For a one-time import of older history,
