@@ -176,15 +176,15 @@ async def test_in_a_dm_there_is_nobody_else_to_mean_so_it_is_a_plain_message(mon
 
 
 @pytest.mark.asyncio
-async def test_a_mention_that_is_not_a_reply_is_still_a_plain_message(monkeypatch):
+async def test_a_group_mention_is_answered_in_thread(monkeypatch):
     rt, _ = _group_rt(monkeypatch)
     msg = _msg(text="dale what do you reckon")
     msg.chat.type = "group"
     msg.answer = AsyncMock(return_value=SimpleNamespace(message_id=9))
     msg.reply = AsyncMock(return_value=SimpleNamespace(message_id=8))
     await _handler(rt)(msg)
-    msg.answer.assert_awaited_once()
-    msg.reply.assert_not_awaited()
+    msg.reply.assert_awaited_once()
+    msg.answer.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -194,7 +194,8 @@ async def test_a_member_replying_to_another_member_who_names_him_is_told_the_con
     await _handler(rt)(msg)
     told = captured["extra_system"]
     assert "a message from Luke" in told and "moon is made of cheese" in told
-    msg.answer.assert_awaited_once()                 # a reply to Luke, not to him: not threaded
+    msg.reply.assert_awaited_once()
+    assert "moon is made of cheese" in captured["recall_query"]
 
 
 @pytest.mark.asyncio

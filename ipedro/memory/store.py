@@ -5,6 +5,7 @@ Wraps the repositories so handlers have a single object to talk to.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from dataclasses import dataclass
@@ -41,19 +42,54 @@ class MemoryStore:
         message_id: int | None = None,
         user_id: int | None = None,
         do_embed: bool = True,
+        dale_mode: str | None = None,
     ) -> int:
         tokens = count_tokens(content)
         msg_id = await self.messages.add(
             chat_id=chat_id, role=role, content=content,
-            message_id=message_id, user_id=user_id, tokens=tokens,
+            message_id=message_id, user_id=user_id, tokens=tokens, dale_mode=dale_mode,
+            queue_index=bool(do_embed and self.openai and self.pgvector_available and content.strip()),
         )
-        if do_embed and self.openai and self.pgvector_available and content.strip():
-            embedding = await self.openai.embed(content)
-            if embedding:
-                await self.embeddings.upsert(
-                    chat_id, "message", msg_id, content[:2000], embedding,
-                )
         return msg_id
+
+    async def index_next(self) -> bool:
+        # A lease survives crashes. Never resurrect a wiped or edited message
+        # after an API call. Deletion and indexing serialize on the source.
+        row = await self.db.fetchrow("""
+            UPDATE messages SET index_after=now()+interval '10 minutes'
+            WHERE id=(SELECT m.id FROM messages m JOIN chat_config c USING(chat_id)
+                WHERE m.index_after <= now() AND c.memory_enabled
+                ORDER BY m.index_after LIMIT 1 FOR UPDATE OF m SKIP LOCKED)
+            RETURNING id,chat_id,content
+        """)
+        if not row:
+            return False
+        vector = await self.openai.embed(row["content"], chat_id=row["chat_id"])
+        if vector:
+            async with self.db.pool.acquire() as conn, conn.transaction():
+                current = await conn.fetchval("""
+                    UPDATE messages SET index_after=NULL WHERE id=$1 AND content=$2
+                    AND chat_id=$3 AND EXISTS (SELECT 1 FROM chat_config
+                    WHERE chat_id=$3 AND memory_enabled) RETURNING id
+                """, row["id"], row["content"], row["chat_id"])
+                if current:
+                    await conn.execute("""
+                        INSERT INTO embeddings(chat_id,ref_kind,ref_id,content,embedding)
+                        VALUES($1,'message',$2,$3,$4) ON CONFLICT DO NOTHING
+                    """, row["chat_id"], row["id"], row["content"][:2000], vector)
+        return True
+
+    async def run_indexer(self, stop: asyncio.Event):
+        while not stop.is_set() and self.openai and self.pgvector_available:
+            try:
+                if await self.index_next():
+                    continue
+            except Exception:
+                log.exception("Message indexing deferred")
+            try:
+                await asyncio.wait_for(stop.wait(), 3)
+            except asyncio.TimeoutError:
+                pass
 
     async def add_fact(
         self, chat_id: int, fact: str, user_id: int | None = None,
@@ -61,7 +97,7 @@ class MemoryStore:
     ) -> int:
         fid = await self.facts.add(chat_id, fact, user_id, source_msg)
         if self.openai and self.pgvector_available:
-            embedding = await self.openai.embed(fact)
+            embedding = await self.openai.embed(fact, chat_id=chat_id)
             if embedding:
                 await self.embeddings.upsert(chat_id, "fact", fid, fact, embedding)
         return fid
@@ -69,7 +105,7 @@ class MemoryStore:
     async def add_summary(self, chat_id: int, summary: str, covers_until_id: int) -> int:
         sid = await self.summaries.add(chat_id, summary, covers_until_id)
         if self.openai and self.pgvector_available:
-            embedding = await self.openai.embed(summary)
+            embedding = await self.openai.embed(summary, chat_id=chat_id)
             if embedding:
                 await self.embeddings.upsert(chat_id, "summary", sid, summary, embedding)
         return sid
@@ -79,7 +115,7 @@ class MemoryStore:
     ) -> list[dict]:
         if not self.openai or not self.pgvector_available or not query.strip():
             return []
-        embedding = await self.openai.embed(query)
+        embedding = await self.openai.embed(query, chat_id=chat_id)
         if not embedding:
             return []
         return await self.embeddings.search(chat_id, embedding, k=k)
@@ -127,6 +163,11 @@ class MemoryStore:
         # wiped while the messages they point at survive.
         async with self.db.pool.acquire() as conn:
             async with conn.transaction():
+                # Serialize with the asynchronous indexer before clearing derived rows.
+                await conn.execute(
+                    "SELECT id FROM messages WHERE chat_id=$1 AND index_after IS NOT NULL FOR UPDATE",
+                    chat_id,
+                )
                 results["embeddings"] = _count(await conn.execute(
                     "DELETE FROM embeddings WHERE chat_id = $1", chat_id,
                 ))
@@ -209,6 +250,13 @@ class MemoryStore:
                 results["summaries"] = await _fix("summaries", "summary", "summary")
                 results["facts"] = await _fix("facts", "fact", "fact")
 
+                for note in await conn.fetch(
+                    "SELECT id,detail FROM dale_notes WHERE chat_id=$1", chat_id,
+                ):
+                    new = _replace_whole_word(note["detail"], wrong, right)
+                    if new != note["detail"]:
+                        await conn.execute("UPDATE dale_notes SET detail=$1 WHERE id=$2", new, note["id"])
+
                 # Assistant messages only; user turns are sacred.
                 rows = await conn.fetch(
                     "SELECT id, content FROM messages "
@@ -282,6 +330,12 @@ class MemoryStore:
         fact_rows = await self.db.fetch(
             "SELECT id, fact FROM facts WHERE chat_id = $1 ORDER BY id", chat_id,
         )
+        notes = await self.db.fetch(
+            "SELECT id,detail FROM dale_notes WHERE chat_id=$1 ORDER BY id", chat_id,
+        )
+        doomed_notes = await _judge(
+            "Dale's personal recollections", [(r["id"], r["detail"]) for r in notes],
+        )
         doomed_facts = await _judge(
             "durable facts the bot has stored",
             [(r["id"], r["fact"] or "") for r in fact_rows],
@@ -341,6 +395,11 @@ class MemoryStore:
 
         async with self.db.pool.acquire() as conn:
             async with conn.transaction():
+                if doomed_notes:
+                    await conn.execute(
+                        "DELETE FROM dale_notes WHERE chat_id=$1 AND id=ANY($2)",
+                        chat_id, doomed_notes,
+                    )
                 if doomed_facts:
                     await conn.execute(
                         "DELETE FROM embeddings WHERE chat_id = $1 "
@@ -389,7 +448,7 @@ class MemoryStore:
         unavailable."""
         if not (self.openai and self.pgvector_available and content.strip()):
             return
-        embedding = await self.openai.embed(content)
+        embedding = await self.openai.embed(content, chat_id=chat_id)
         if embedding:
             await self.embeddings.upsert(
                 chat_id, ref_kind, ref_id, content[:2000], embedding,

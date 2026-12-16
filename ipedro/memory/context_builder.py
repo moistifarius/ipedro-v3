@@ -346,8 +346,25 @@ async def build_context(
     persona_override: str | None = None,
     capabilities: str | None = None,
     terse: bool = False,
+    recall_query: str | None = None,
+    social_context: str | None = None,
 ) -> BuiltContext:
-    budget = settings.context_max_tokens
+    full_budget = settings.context_max_tokens
+    current = _label_user_content(latest_user_text, latest_user_name) if latest_user_text.strip() else ""
+    # Reserve the question and reply target before fitting old memories.
+    question_cost = count_tokens(current)
+    if question_cost >= full_budget and full_budget >= 256:
+        # A Telegram message can use more than one token per character.
+        # Preserve both the setup and the question at the end.
+        size = len(current) // 2
+        while size and count_tokens(current[:size] + " […] " + current[-size:]) > full_budget * 0.75:
+            size = int(size * 0.8)
+        current = current[:size] + " […] " + current[-size:]
+        question_cost = count_tokens(current)
+    reserved = question_cost if question_cost < full_budget else 0
+    budget = full_budget - reserved
+    if extra_system and count_tokens(extra_system) < budget:
+        budget -= count_tokens(extra_system)
     messages: list[dict[str, Any]] = []
     used = 0
     now = _aware(now) or datetime.now(timezone.utc)
@@ -432,7 +449,7 @@ async def build_context(
         # construction and is emitted below the breakpoint.
         if latest_user_text.strip():
             hits = await store.semantic_search(
-                chat_id, latest_user_text, k=settings.semantic_retrieval_k,
+                chat_id, recall_query or latest_user_text, k=settings.semantic_retrieval_k,
             )
             hits = [h for h in hits if h.get("similarity", 0) >= 0.25]
 
@@ -457,9 +474,12 @@ async def build_context(
         _add({"role": "system", "content": _STYLE_REMINDER})
         if terse:
             _add({"role": "system", "content": _TERSE_REMINDER})
+    budget = full_budget - reserved
     if extra_system:
         _add({"role": "system", "content": extra_system},
              label="per-request instructions")
+    if social_context and memory_enabled and not persona_override:
+        _add({"role": "system", "content": social_context})
     # Retrieval is embedded against the message being answered, so its top
     # hit is reliably that very message (similarity 1.0) — and the latest
     # summary and the top facts are embedded too, and already printed in
@@ -508,6 +528,9 @@ async def build_context(
                 content = f"{marker}\n{content}"
             prev_ts = _aware(m.created_at)
             rendered.append({"role": role, "content": content})
+        if (current and rendered and rendered[-1]["role"] == "user"
+                and rendered[-1]["content"].endswith(current)):
+            budget = full_budget
         kept: list[dict[str, Any]] = []
         for msg in reversed(rendered):
             cost = count_tokens(msg["content"])
@@ -536,7 +559,8 @@ async def build_context(
     # disabled we'd otherwise end on a stale assistant turn (or nothing),
     # and Claude returns 400 ("conversation must end with a user message").
     if latest_user_text.strip():
-        labeled_latest = _label_user_content(latest_user_text, latest_user_name)
+        budget = full_budget
+        labeled_latest = current
         last = messages[-1] if messages else None
         # The recorded current turn (when memory is on) sits at the tail of
         # `recent` and may have picked up an inline '[⏳ … later]' prefix, so

@@ -15,7 +15,7 @@ from aiogram import F, Router
 from aiogram.types import BufferedInputFile, Message, ReactionTypeEmoji
 
 from ipedro import (
-    addressed, gif_reaction, identity, introspection, media_library, poll_maker,
+    addressed, banter, gif_reaction, identity, introspection, media_library, poll_maker,
     relay, reverser, vision,
 )
 from ipedro.bot_messages import track
@@ -26,7 +26,7 @@ from ipedro.duckhunt.scoring import challenge_is_over_time, over_time_line
 from ipedro import dale_gifs as dale
 from ipedro.automod_media import fetch_automod_media
 from ipedro.handlers.automod import (
-    DaleGif, MediaResponse, _automod_response, _kys_response,
+    DISTRESS, DaleGif, MediaResponse, _automod_response, _kys_response,
 )
 from ipedro.handlers.duckhunt import (
     attempt_steal, challenge_lock, judge_challenge,
@@ -575,6 +575,8 @@ def build_router(rt: Runtime) -> Router:
     # lines and GIFs are his to use. Fixed for the life of the process.
     ident = identity.from_settings(rt.settings)
 
+    social = getattr(rt, "dale_social", False) and ident.dale_flavor
+
     # Reply-to-bot "bad bot" / "bad dale" deletion shortcut.
     @r.message(F.text.lower().in_(ident.rebuke_phrases))
     async def remove_message(msg: Message) -> None:
@@ -582,6 +584,11 @@ def build_router(rt: Runtime) -> Router:
             return
         bot_user = await rt.bot.me()
         if msg.reply_to_message.from_user and msg.reply_to_message.from_user.id == bot_user.id:
+            if social:
+                try:
+                    await banter.engagement(rt, msg, rejected=True)
+                except Exception:
+                    log.exception("Could not record negative feedback")
             try:
                 await msg.reply_to_message.delete()
             except Exception as exc:
@@ -593,6 +600,27 @@ def build_router(rt: Runtime) -> Router:
         if not msg.chat:
             return
         cfg = await get_or_create_chat_config(rt, msg)
+
+        social_group = social and msg.chat.type in ("group", "supergroup")
+        # A distress disclosure must bypass games, grudges, imitation, reactions
+        # and joke triggers, including when a voice note is transcribed below.
+        async def handle_distress(body):
+            if not DISTRESS.search(body):
+                return False
+            if cfg.response_policy != "commands" and (
+                msg.chat.type == "private" or cfg.response_policy == "always"
+                or _is_reply_to_bot(msg, (await rt.bot.me()).id)
+                or (cfg.response_policy != "reply" and _mentions_pedro(body, ident))
+            ):
+                await msg.reply(
+                    "I'm glad you said something. Are you safe right now? If you might "
+                    "hurt yourself soon, please call local emergency services and get "
+                    "someone you trust to stay with you.", disable_notification=True,
+                )
+            return True
+
+        if await handle_distress(msg.text or msg.caption or ""):
+            return
 
         # Bef-challenge solution intercept: if the message is a reply to a
         # tracked challenge prompt, OR the user has a pending challenge in
@@ -618,6 +646,7 @@ def build_router(rt: Runtime) -> Router:
             and msg.from_user is not None
             and _challenge_text
             and not _is_command(_challenge_text)
+            and not (social_group and _mentions_pedro(_challenge_text, ident))
         ):
             challenge = None
             if msg.reply_to_message is not None:
@@ -728,6 +757,8 @@ def build_router(rt: Runtime) -> Router:
             transcription = await _transcribe_voice(rt, msg)
             if transcription:
                 typed = f"[voice transcript] {transcription}"
+                if await handle_distress(typed):
+                    return
 
         # A bare photo or sticker carries no text at all, so "no text" can
         # no longer mean "nothing happened" — check for media before
@@ -748,6 +779,11 @@ def build_router(rt: Runtime) -> Router:
         if await has_flag(rt.db, msg.chat.id, from_user_id, "shutup"):
             return
         addressed.note_user_message(msg.chat.id)
+        if social_group and cfg.memory_enabled:
+            try:
+                await banter.engagement(rt, msg)
+            except Exception:
+                log.exception("Could not record engagement")
 
         # Look at the picture. Whatever the bot sees is folded into the
         # transcript as a bracketed line, so from here down a photo is just
@@ -768,7 +804,7 @@ def build_router(rt: Runtime) -> Router:
             # "typing…" only while he is likely to answer: a video in a busy
             # group that he'll just read shouldn't look like a reply coming.
             seen = await vision.look(
-                rt, msg, transcribe=cfg.voice_transcribe,
+                rt, msg, transcribe=cfg.voice_transcribe, cache=cfg.memory_enabled,
                 typing=(
                     _has_bot_mention(msg, bot_username)
                     or _mentions_pedro(typed, ident)
@@ -792,6 +828,7 @@ def build_router(rt: Runtime) -> Router:
                 msg.chat.id, from_user_id, typed[:80],
             )
 
+        excerpt = typed[:60] if cfg.memory_enabled else ""
         # Record the inbound message (token-counted, optionally embedded).
         if cfg.memory_enabled:
             await rt.memory.record_message(
@@ -832,6 +869,51 @@ def build_router(rt: Runtime) -> Router:
                     await _record_bot_turn(rt, cfg, msg.chat.id, made)
                 return
 
+        incoming = IncomingMessage(
+            text=typed,
+            has_mention_of_bot=(
+                _has_bot_mention(msg, bot_username) or _mentions_pedro(typed, ident)
+            ),
+            is_reply_to_bot=_is_reply_to_bot(msg, bot_id),
+            is_command=False,
+            chat_type=msg.chat.type,
+        )
+
+        # Nobody said his name and nobody hit reply, but they may still be
+        # talking to him — "why?" right after he spoke, a "you" that means
+        # him, a question to the room. Treated as a mention from here on,
+        # which also keeps the ambient GIF from eating the answer. `reply`
+        # is the operator saying "only when replied to"; it stays strict.
+        if (
+            typed
+            and cfg.response_policy in ("mention", "ambient")
+            and not incoming.has_mention_of_bot
+            and not incoming.is_reply_to_bot
+            and await addressed.wants_reply(
+                rt, msg.chat.id,
+                speaker=display_name(msg.from_user) if msg.from_user else None,
+                text=typed, memory_enabled=cfg.memory_enabled,
+                user_id=from_user_id, bot_name=ident.name,
+                bot_word=ident.answers_to_bot_word,
+            )
+        ):
+            incoming = replace(incoming, has_mention_of_bot=True)
+
+        # Dale uses one shared decision for every uninvited contribution.
+        # Companion bots retain their existing routing.
+        invited = incoming.has_mention_of_bot or incoming.is_reply_to_bot
+        if social_group and not invited and cfg.response_policy != "always":
+            try:
+                if banter.enabled(cfg) and await banter.consider(rt, cfg, msg):
+                    return
+                await _log_activity(rt, msg.chat.id, "no_reply", f"policy={cfg.response_policy}")
+            except Exception:
+                log.exception("Skipped ambient turn for %s", msg.chat.id)
+            finally:
+                if cfg.memory_enabled:
+                    await maybe_summarize(rt.memory, rt.openai, rt.settings, msg.chat.id)
+            return
+
         # "thanks pedro" → passive-aggressive line. Intercepts before the
         # normal flow so we don't also run an AI reply. Dale's names and
         # Dale's lines, so Dale only: another bot thanked by name just
@@ -840,6 +922,8 @@ def build_router(rt: Runtime) -> Router:
             ident.dale_flavor
             and cfg.response_policy != "commands"
             and _THANKS_PEDRO_RE.search(typed)
+            and "?" not in typed
+            and not social_group
         ):
             line = random.choice(_THANKS_PEDRO_LINES)
             sent = await msg.reply(line, disable_notification=True)
@@ -861,6 +945,7 @@ def build_router(rt: Runtime) -> Router:
                     )
             return
 
+        # Legacy routing for DMs and companions.
         # AutoModerator-style canned responses (e.g. 'gay' → the copypasta,
         # 'stonks' → the actual image). Fixed intercept; skip the AI reply.
         # Not written to memory — canned bits aren't conversational context.
@@ -878,10 +963,9 @@ def build_router(rt: Runtime) -> Router:
         )
         # Scan only the start of the message: the table is for short chatter,
         # and every pattern runs on the event loop against member text.
-        # …except the kys bit, which has always answered anybody: aimed at
-        # him, in a DM, or buried in a long message.
+        # The insult deflection checks the whole message after the distress gate.
         automod = None
-        if cfg.automod_enabled and cfg.response_policy != "commands":
+        if not social_group and cfg.automod_enabled and cfg.response_policy != "commands":
             automod = _kys_response(typed)
             if automod is None and not aimed_at_him:
                 automod = _automod_response(
@@ -903,7 +987,7 @@ def build_router(rt: Runtime) -> Router:
                 track(msg.chat.id, sent.message_id, automod)
                 kind = "text"
             await _log_activity(
-                rt, msg.chat.id, "automod", f"{kind} trigger on {typed[:60]!r}",
+                rt, msg.chat.id, "automod", f"{kind} trigger on {excerpt!r}",
             )
             # Like the other exits that don't call the model: the message was
             # recorded, so give summarization its turn (a long run of canned
@@ -921,6 +1005,7 @@ def build_router(rt: Runtime) -> Router:
         # Ambient emoji reaction (rare, never on commands or our own intercepts).
         if (
             cfg.response_policy != "commands"
+            and not social_group
             and msg.message_id
             and random.random() < _REACT_PROBABILITY
         ):
@@ -941,7 +1026,7 @@ def build_router(rt: Runtime) -> Router:
                 log.debug("Reaction failed: %s", exc)
             if reacted:
                 await _log_activity(
-                    rt, msg.chat.id, "reaction", f"{emoji} on {text[:60]!r}",
+                    rt, msg.chat.id, "reaction", f"{emoji} on {excerpt!r}",
                     message_id=msg.message_id,
                 )
             if reacted and cfg.memory_enabled:
@@ -975,6 +1060,7 @@ def build_router(rt: Runtime) -> Router:
         # are a separate ambient feature.
         if (
             cfg.response_policy != "commands"
+            and not invited and not social_group and msg.chat.type != "private"
             and _mentions_cat(typed)
             and _MEME_WORD_RE.search(typed) is None
         ):
@@ -1003,36 +1089,6 @@ def build_router(rt: Runtime) -> Router:
                         msg.chat.id, exc,
                     )
             return
-
-        incoming = IncomingMessage(
-            text=typed,
-            has_mention_of_bot=(
-                _has_bot_mention(msg, bot_username) or _mentions_pedro(typed, ident)
-            ),
-            is_reply_to_bot=_is_reply_to_bot(msg, bot_id),
-            is_command=False,
-            chat_type=msg.chat.type,
-        )
-
-        # Nobody said his name and nobody hit reply, but they may still be
-        # talking to him — "why?" right after he spoke, a "you" that means
-        # him, a question to the room. Treated as a mention from here on,
-        # which also keeps the ambient GIF from eating the answer. `reply`
-        # is the operator saying "only when replied to"; it stays strict.
-        if (
-            typed
-            and cfg.response_policy in ("mention", "ambient")
-            and not incoming.has_mention_of_bot
-            and not incoming.is_reply_to_bot
-            and await addressed.wants_reply(
-                rt, msg.chat.id,
-                speaker=display_name(msg.from_user) if msg.from_user else None,
-                text=typed, memory_enabled=cfg.memory_enabled,
-                user_id=from_user_id, bot_name=ident.name,
-                bot_word=ident.answers_to_bot_word,
-            )
-        ):
-            incoming = replace(incoming, has_mention_of_bot=True)
 
         # Ambient Dale. Deliberately does NOT return: falling through keeps
         # maybe_summarize (below) running on these messages. Skipped whenever
@@ -1068,7 +1124,7 @@ def build_router(rt: Runtime) -> Router:
                         rt.memory, rt.openai, rt.settings, msg.chat.id,
                     )
                 await _log_activity(
-                    rt, msg.chat.id, "ambient_gif", f"fit reaction to {typed[:60]!r}",
+                    rt, msg.chat.id, "ambient_gif", f"fit reaction to {excerpt!r}",
                 )
                 return
 
@@ -1082,7 +1138,7 @@ def build_router(rt: Runtime) -> Router:
             # bot that isn't Dale: the lines are his.
             credit_taken = False
             if (
-                ident.dale_flavor
+                ident.dale_flavor and not social_group
                 and cfg.response_policy != "commands"
                 and _POSITIVITY_RE.search(typed)
                 and random.random() < _CREDIT_PROBABILITY
@@ -1107,12 +1163,12 @@ def build_router(rt: Runtime) -> Router:
                 await maybe_summarize(rt.memory, rt.openai, rt.settings, msg.chat.id)
             if credit_taken:
                 await _log_activity(
-                    rt, msg.chat.id, "credit_line", f"on {typed[:60]!r}",
+                    rt, msg.chat.id, "credit_line", f"on {excerpt!r}",
                 )
             else:
                 await _log_activity(
                     rt, msg.chat.id, "no_reply",
-                    f"policy={cfg.response_policy} text={typed[:60]!r}",
+                    f"policy={cfg.response_policy} text={excerpt!r}",
                 )
             return
 
@@ -1206,15 +1262,20 @@ def build_router(rt: Runtime) -> Router:
         )
         if replying_to:
             extra_bits.append(replying_to)
+        reference = getattr(getattr(msg, "quote", None), "text", None)
+        if not reference and msg.reply_to_message:
+            reference = (getattr(msg.reply_to_message, "text", None)
+                         or getattr(msg.reply_to_message, "caption", None))
         if cfg.vision_enabled and msg.reply_to_message is not None:
             # Only what is already known about it (cached) or its thumbnail:
             # replying to a video must not start a paid watch charged to
             # whoever posted it.
             quoted = await vision.describe(
                 rt, msg.reply_to_message, transcribe=cfg.voice_transcribe,
-                watch=False,
+                watch=False, cache=cfg.memory_enabled,
             )
             if quoted:
+                reference = f"{reference or ''} {quoted}"
                 extra_bits.append(
                     f"The message being replied to contains {quoted}"
                 )
@@ -1240,7 +1301,8 @@ def build_router(rt: Runtime) -> Router:
         # for just this turn; falls through to a normal reply when there's
         # no request, no matching member, or too little history.
         persona_override = None
-        impersonation = await resolve_impersonation(rt.db, msg.chat.id, typed)
+        impersonation = (await resolve_impersonation(rt.db, msg.chat.id, typed)
+                         if cfg.memory_enabled else None)
         if impersonation is not None:
             member, samples = impersonation
             persona_override = build_impersonation_prompt(member.name, samples)
@@ -1295,13 +1357,17 @@ def build_router(rt: Runtime) -> Router:
             and callable(advisor_check) and advisor_check()
         )
 
+        subject = f"{text}\n{reference[:1200]}" if reference else text
+        social_context = None
+        if social_group and cfg.memory_enabled and not persona_override:
+            social_context = await banter.voice(rt, msg.chat.id, from_user_id, subject)
         ctx = await build_context(
             store=rt.memory,
             settings=rt.settings,
             chat_id=msg.chat.id,
             persona=cfg.persona,
             persona_custom=cfg.persona_custom,
-            latest_user_text=text,
+            latest_user_text=text, recall_query=subject, social_context=social_context,
             latest_user_name=(
                 display_name(msg.from_user) if msg.from_user else None
             ),
@@ -1380,22 +1446,26 @@ def build_router(rt: Runtime) -> Router:
             # a quiet bot rather than a failing one.
             await _log_activity(
                 rt, msg.chat.id, "no_reply",
-                f"model returned nothing on {typed[:60]!r}",
+                f"model returned nothing on {excerpt!r}",
                 message_id=msg.message_id,
             )
+            if invited or msg.chat.type == "private":
+                await msg.reply("I lost that one. Ask me again in a moment?", disable_notification=True)
             return
 
         # Someone replied to him in a group: answer as a reply to THEM, so it is
         # plain who he is talking to (a bare message among a busy chat's own
         # looks like he ignored them). Falls back to a plain message when the
         # original has gone, and in a DM there is nobody else to mean.
-        threaded = incoming.is_reply_to_bot and msg.chat.type != "private"
+        threaded = invited and msg.chat.type != "private"
         try:
             sent = await (msg.reply if threaded else msg.answer)(
                 reply, disable_notification=True,
             )
-        except Exception:
-            if not threaded:
+        except Exception as exc:
+            if not threaded or not any(reason in str(exc).lower() for reason in (
+                "message to be replied not found", "message to reply not found",
+            )):
                 raise
             sent = await msg.answer(reply, disable_notification=True)
         track(msg.chat.id, sent.message_id, reply, replied_to_user_id=from_user_id)
@@ -1406,7 +1476,7 @@ def build_router(rt: Runtime) -> Router:
         else:
             reason = "ambient-roll"
         await _log_activity(
-            rt, msg.chat.id, "ai_reply", f"{reason}: {typed[:60]!r}",
+            rt, msg.chat.id, "ai_reply", f"{reason}: {excerpt!r}",
             message_id=sent.message_id,
         )
 
@@ -1419,6 +1489,7 @@ def build_router(rt: Runtime) -> Router:
                     chat_id=msg.chat.id,
                     role="assistant",
                     content=reply,
+                    dale_mode="answer" if social_group and not persona_override else None,
                     message_id=sent.message_id,
                     user_id=None,
                 )

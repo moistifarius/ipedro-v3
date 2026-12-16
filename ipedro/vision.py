@@ -297,8 +297,8 @@ class Seen:
     note: str                   # the transcript line
 
 
-async def _describe_media(rt, msg: Message, media: Media) -> str | None:
-    cached = await _cached(rt.db, media.file_unique_id)
+async def _describe_media(rt, msg: Message, media: Media, *, cache=True) -> str | None:
+    cached = await _cached(rt.db, media.file_unique_id) if cache else None
     if cached:
         return cached
     try:
@@ -316,7 +316,7 @@ async def _describe_media(rt, msg: Message, media: Media) -> str | None:
     except Exception as exc:
         log.warning("Vision failed on %s: %s", media.kind, exc)
         return None
-    if description:
+    if cache and description:
         await _remember(rt.db, media, description)
     return description or None
 
@@ -433,14 +433,14 @@ _inflight: dict[str, "asyncio.Future[str | None]"] = {}
 
 async def _watch_media(
     rt, msg: Message, media: Media, *, transcribe: bool, paid: bool = True,
-    typing: bool = True,
+    typing: bool = True, cache: bool = True,
 ) -> str | None:
     """A description of the whole video, or None to fall back to the
     thumbnail. Never raises. ``paid=False`` only reads what is already
     cached: the replied-to path must not start a watch charged to whoever
     posted the video."""
     keys = ("v2:",) if transcribe else ("v2n:", "v2:")
-    for prefix in keys:
+    for prefix in keys if cache else ():
         cached = await _cached(rt.db, prefix + media.file_unique_id)
         if cached:
             return cached
@@ -454,6 +454,8 @@ async def _watch_media(
     if media.size and media.size > _MAX_VIDEO_BYTES:
         return None
     key = ("v2:" if transcribe else "v2n:") + media.file_unique_id
+    if not cache:
+        return await _watch_once(rt, msg, media, transcribe, max_seconds, typing, None)
     running = _inflight.get(key)
     if running is not None:
         return await asyncio.shield(running)
@@ -466,7 +468,7 @@ async def _watch_media(
 
 async def _watch_once(
     rt, msg: Message, media: Media, transcribe: bool, max_seconds: int,
-    typing: bool, key: str,
+    typing: bool, key: str | None,
 ) -> str | None:
     chat_id = msg.chat.id if msg.chat else None
     user_id = msg.from_user.id if msg.from_user else None
@@ -522,7 +524,7 @@ async def _watch_once(
     finally:
         if not spent:
             give_back()
-    if description:
+    if key and description:
         # A transcription that FAILED is not "no speech": kept as frames-only,
         # so a chat that wants the sound watches it again, instead of the gap
         # being cached as the answer.
@@ -535,7 +537,7 @@ async def _watch_once(
 
 async def look(
     rt, msg: Message, *, transcribe: bool = False, watch: bool = True,
-    typing: bool = True,
+    typing: bool = True, cache: bool = True,
 ) -> Seen | None:
     """Everything the bot can say about the media on ``msg``, or None if
     there is none. ``transcribe`` is whether the chat allows the sound of a
@@ -555,10 +557,10 @@ async def look(
     deep = media.watchable and watching(rt)
     if deep:
         description = await _watch_media(
-            rt, msg, media, transcribe=transcribe, paid=watch, typing=typing)
+            rt, msg, media, transcribe=transcribe, paid=watch, typing=typing, cache=cache)
     glimpse = deep and description is None
     if description is None and media.viewable:
-        description = await _describe_media(rt, msg, media)
+        description = await _describe_media(rt, msg, media, cache=cache)
     return Seen(
         media=media, description=description,
         note=note(media, description, glimpse=glimpse),
@@ -566,8 +568,8 @@ async def look(
 
 
 async def describe(
-    rt, msg: Message, *, transcribe: bool = False, watch: bool = True,
+    rt, msg: Message, *, transcribe: bool = False, watch: bool = True, cache: bool = True,
 ) -> str | None:
     """The transcript line for whatever media is on ``msg``, or None."""
-    seen = await look(rt, msg, transcribe=transcribe, watch=watch, typing=False)
+    seen = await look(rt, msg, transcribe=transcribe, watch=watch, typing=False, cache=cache)
     return seen.note if seen else None

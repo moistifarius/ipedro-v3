@@ -305,6 +305,9 @@ async def test_the_tool_runner_is_bound_to_this_chat(monkeypatch):
 async def test_an_impersonation_turn_gets_no_tools(monkeypatch):
     """That turn is somebody else's voice — 'his records' don't apply."""
     rt, captured = _tool_rt(monkeypatch)
+    rt.chats.get_config.return_value.memory_enabled = True
+    rt.memory.record_message = AsyncMock()
+    monkeypatch.setattr(chat, "maybe_summarize", AsyncMock())
     monkeypatch.setattr(chat, "resolve_impersonation", AsyncMock(
         return_value=(SimpleNamespace(name="Luke"), ["yo", "bro"]),
     ))

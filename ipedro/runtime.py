@@ -27,3 +27,4 @@ class Runtime:
     command_log: CommandLogRepo
     activity: ActivityLogRepo
     pgvector_available: bool
+    dale_social: bool = False

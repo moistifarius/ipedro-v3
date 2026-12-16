@@ -1,4 +1,4 @@
-# docker-compose for iPedro V2.
+# docker-compose for iPedro V4.
 #
 # Start it from this directory, pointing Compose at the `.env` one level up
 # (copy it from `.env.example` in the repo root):
@@ -57,10 +57,18 @@ services:
     #   - "5432:5432"
 
   bot:
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time,sys; sys.exit(time.time()-os.stat('/tmp/ipedro-polling').st_mtime > 120)"]
+      interval: 30s
+      start_period: 60s
+      timeout: 5s
+      retries: 3
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: ipedro-v2:latest
+      args:
+        REVISION: ${IPEDRO_REVISION:-local}
+    image: ipedro-v4:${IPEDRO_REVISION:-local}
     restart: unless-stopped
     logging: *logrotate
     depends_on:
@@ -77,10 +85,18 @@ services:
   # A separate service so restarting Dale never takes them down, and a bot
   # crashing never touches Dale. Idle until the first /newbot.
   bots:
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time,sys; sys.exit(time.time()-os.stat('/tmp/ipedro-supervisor').st_mtime > 120)"]
+      interval: 30s
+      start_period: 60s
+      timeout: 5s
+      retries: 3
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: ipedro-v2:latest
+      args:
+        REVISION: ${IPEDRO_REVISION:-local}
+    image: ipedro-v4:${IPEDRO_REVISION:-local}
     restart: unless-stopped
     logging: *logrotate
     depends_on:

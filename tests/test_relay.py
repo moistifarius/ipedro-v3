@@ -869,8 +869,8 @@ async def test_if_the_model_goes_quiet_after_a_send_the_asker_still_hears_it(mon
     msg = _msg(text="dale please", chat_id=SRC)
     msg.answer = AsyncMock(return_value=SimpleNamespace(message_id=9))
     await _handler(rt)(msg)
-    msg.answer.assert_awaited_once()
-    assert msg.answer.await_args.args[0] == "Done."
+    msg.reply.assert_awaited_once()
+    assert msg.reply.await_args.args[0] == "Done."
 
 
 @pytest.mark.asyncio
@@ -912,6 +912,9 @@ async def test_a_chats_hour_is_a_whole_hour(clock):
 async def test_an_impersonation_turn_is_never_offered_it(monkeypatch):
     rt, captured = _tool_rt(monkeypatch)
     _group(rt, ether=True)
+    rt.chats.get_config.return_value.memory_enabled = True
+    rt.memory.record_message = AsyncMock()
+    monkeypatch.setattr(chat, "maybe_summarize", AsyncMock())
     monkeypatch.setattr(chat, "resolve_impersonation", AsyncMock(
         return_value=(SimpleNamespace(name="Luke"), ["lol", "ok"])))
     msg = _msg(text="dale act like Luke", chat_id=SRC)

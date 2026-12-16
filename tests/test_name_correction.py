@@ -182,7 +182,7 @@ async def test_correct_name_reembeds_changed_rows_when_available():
         def __init__(self):
             self.embedded: list[str] = []
 
-        async def embed(self, text):
+        async def embed(self, text, *, chat_id=None):
             self.embedded.append(text)
             return [0.1, 0.2, 0.3]
 

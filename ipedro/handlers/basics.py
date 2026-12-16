@@ -21,7 +21,8 @@ _DALE_HELP_INTRO = (
 )
 _DALE_START = (
     "Sh-sha. Dale Gribble. Pest control. Conspiracy buff. "
-    "Also goes by Rusty Shackleford. Type /help for commands."
+    "Also goes by Rusty Shackleford. Reply to a post and ask "
+    "“Dale, what do you think?” Try /help for more."
 )
 
 HELP_TEXT_PUBLIC = _DALE_HELP_INTRO + (
@@ -99,7 +100,7 @@ HELP_TEXT_PUBLIC = _DALE_HELP_INTRO + (
     "/poll Q | A | B | ... - create a poll (or /poll on a reply or screenshot)\n"
     "\n"
     "DM only:\n"
-    "/confess <text> - submit an anonymous confession\n"
+    "/confess - send to a random opted-in group\n"
     "\n"
     "Mod (chat admin or bot admin):\n"
     "/shutup @user [duration] - I ignore them\n"
@@ -257,11 +258,23 @@ def build_router(rt: Runtime) -> Router:
             "/start", None, True,
         )
 
-    @r.message(Command("help"))
+    @r.message(Command("help", "commands"))
     async def help_(msg: Message) -> None:
         await get_or_create_chat_config(rt, msg)
+        ident = identity.from_settings(rt.settings)
+        if (ident.dale_flavor and msg.text and msg.text.split("@")[0].split()[0] == "/help"
+                and msg.chat.type != "private"):
+            await msg.reply(
+                "Reply to a post and ask “Dale, what do you think?”\n"
+                "Catch up with /tldr, find a picture with /pic, or play /duckhunt.\n"
+                "With memory on I keep chat history, media descriptions and group lore. "
+                "I learn from reactions and replies. Reply ‘bad bot’ to delete a line.\n"
+                "Settings /chat_config · Admin controls /config · Full list /commands",
+                disable_notification=True,
+            )
+            return
         await msg.reply(
-            help_text_public(identity.from_settings(rt.settings)),
+            help_text_public(ident),
             disable_notification=True,
         )
         # Append the admin reference as a second message when the caller

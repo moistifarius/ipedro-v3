@@ -117,7 +117,7 @@ async def remember(
         text = _searchable(description, caption=caption,
                            posted_by_name=posted_by_name,
                            when=datetime.now(timezone.utc))
-        embedding = await store.openai.embed(text)
+        embedding = await store.openai.embed(text, chat_id=chat_id)
         if embedding:
             await store.embeddings.upsert(chat_id, "media", row_id, text, embedding)
     return row_id
@@ -151,7 +151,7 @@ async def search(rt, chat_id: int, query: str, *, k: int = 3) -> list[dict]:
     carries a ``similarity`` (vector) or None (keyword fallback)."""
     store = rt.memory
     if store.openai and store.pgvector_available and query.strip():
-        embedding = await store.openai.embed(query)
+        embedding = await store.openai.embed(query, chat_id=chat_id)
         if embedding:
             # ref_kind filtered IN the query, not post-hoc: a chat-wide
             # top-k would let unrelated message/fact/summary hits starve

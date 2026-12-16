@@ -572,6 +572,9 @@ async def test_no_other_bot_gets_one(monkeypatch):
 @pytest.mark.asyncio
 async def test_an_impersonation_turn_gets_none(monkeypatch):
     rt, _ = _advising_rt(monkeypatch)
+    rt.chats.get_config.return_value.memory_enabled = True
+    rt.memory.record_message = AsyncMock()
+    monkeypatch.setattr(chat, "maybe_summarize", AsyncMock())
     monkeypatch.setattr(chat, "resolve_impersonation", AsyncMock(
         return_value=(SimpleNamespace(name="Luke"), ["yo", "bro"])))
     await _say(rt, text="rusty act like luke")

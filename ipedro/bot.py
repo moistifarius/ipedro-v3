@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
+from pathlib import Path
 
 from aiogram import Bot, Dispatcher
+from aiogram.methods import GetUpdates
 from aiogram.client.default import DefaultBotProperties
 
 from ipedro.config import Settings, get_settings
@@ -46,6 +48,7 @@ from ipedro.openai_client import OpenAIClient
 from ipedro.monthly_recap import run_monthly_recap_loop
 from ipedro.reminders import run_reminders_loop
 from ipedro.runtime import Runtime
+from ipedro import banter
 from ipedro.sharephoto import run_share_photo_loop
 from ipedro.silenced_chats import load_all as load_silenced_chats
 
@@ -68,12 +71,23 @@ def install_flavor(bot: Bot, settings: Settings) -> None:
         bot.session.middleware(PlainFlavorMiddleware())
 
 
+async def polling_heartbeat(make_request, bot, method):
+    result = await make_request(bot, method)
+    if isinstance(method, GetUpdates):
+        try:
+            Path("/tmp/ipedro-polling").touch()
+        except OSError:
+            log.warning("Cannot update polling heartbeat")
+    return result
+
+
 async def build_runtime(settings: Settings) -> Runtime:
     bot = Bot(
         token=settings.telegram_bot_token,
         default=DefaultBotProperties(parse_mode=None),
     )
     install_flavor(bot, settings)
+    bot.session.middleware(polling_heartbeat)
 
     db = await Database.connect(settings.database_url, max_size=settings.db_pool_max)
     set_db(db)
@@ -151,6 +165,7 @@ async def build_runtime(settings: Settings) -> Runtime:
         command_log=CommandLogRepo(db),
         activity=ActivityLogRepo(db),
         pgvector_available=pgvector_available,
+        dale_social=identity_from_settings(settings).dale_flavor,
     )
 
 
@@ -226,7 +241,7 @@ def build_dispatcher(rt: Runtime) -> Dispatcher:
 async def run() -> None:
     settings = get_settings()
     configure_logging(settings.log_level)
-    log.info("Starting iDude — the Dude abides.")
+    log.info("Starting iPedro v4.")
     rt = await build_runtime(settings)
     dp = build_dispatcher(rt)
 
@@ -277,10 +292,14 @@ async def run() -> None:
     )
 
     background_tasks = (
+        asyncio.create_task(rt.memory.run_indexer(stop), name="message-indexer"),
         spawner_task, share_photo_task, reminders_task,
         celebrations_task, comic_task, ambient_task,
         monthly_recap_task, hub_task, housekeeping_task,
     )
+
+    if rt.dale_social:
+        background_tasks += (asyncio.create_task(banter.run(rt, stop), name="dale-notebook"),)
 
     # A background loop dying is a silently-missing feature until restart —
     # make sure it at least screams in the log.

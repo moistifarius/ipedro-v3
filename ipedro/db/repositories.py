@@ -35,6 +35,8 @@ class ChatConfig:
     monthly_recap_enabled: bool = True
     automod_enabled: bool = True
     vision_enabled: bool = True
+    banter_enabled: bool = True
+    confessions_enabled: bool = False
 
 
 class ChatRepo:
@@ -84,6 +86,8 @@ class ChatRepo:
             monthly_recap_enabled=bool(row["monthly_recap_enabled"]),
             automod_enabled=bool(row["automod_enabled"]),
             vision_enabled=bool(row["vision_enabled"]),
+            banter_enabled=bool(row.get("banter_enabled", True)),
+            confessions_enabled=bool(row.get("confessions_enabled", False)),
         )
 
     async def upsert_default_config(
@@ -126,10 +130,13 @@ class ChatRepo:
             monthly_recap_enabled=bool(row["monthly_recap_enabled"]),
             automod_enabled=bool(row["automod_enabled"]),
             vision_enabled=bool(row["vision_enabled"]),
+            banter_enabled=bool(row.get("banter_enabled", True)),
+            confessions_enabled=bool(row.get("confessions_enabled", False)),
         )
 
     async def update_config(self, chat_id: int, **fields: Any) -> None:
         allowed = {
+            "banter_enabled", "confessions_enabled",
             "response_policy", "ambient_probability", "persona", "persona_custom",
             "duckhunt_enabled", "voice_transcribe", "memory_enabled",
             "share_photo_enabled", "comic_enabled", "fortune_enabled",
@@ -222,16 +229,18 @@ class MessageRepo:
         message_id: int | None = None,
         user_id: int | None = None,
         tokens: int | None = None,
+        dale_mode: str | None = None,
+        queue_index: bool = False,
     ) -> int:
         # Silently dedupe Telegram messages with the same (chat_id, message_id).
         val = await self.db.fetchval(
             """
-            INSERT INTO messages (chat_id, message_id, user_id, role, content, tokens)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            INSERT INTO messages (chat_id, message_id, user_id, role, content, tokens, dale_mode, index_after)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $8 THEN now() END)
             ON CONFLICT (chat_id, message_id) DO UPDATE SET content = messages.content
             RETURNING id
             """,
-            chat_id, message_id, user_id, role, content, tokens,
+            chat_id, message_id, user_id, role, content, tokens, dale_mode, queue_index,
         )
         return int(val)
 
@@ -329,7 +338,11 @@ class FactRepo:
         return [StoredFact(**dict(r)) for r in rows]
 
     async def delete(self, fact_id: int) -> None:
-        await self.db.execute("DELETE FROM facts WHERE id = $1", fact_id)
+        await self.db.execute(
+            "WITH forgotten AS (DELETE FROM facts WHERE id = $1 RETURNING id, chat_id) "
+            "DELETE FROM embeddings e USING forgotten f WHERE e.ref_kind = 'fact' "
+            "AND e.ref_id = f.id AND e.chat_id = f.chat_id", fact_id,
+        )
 
 
 # ---------------------------------------------------------------- embeddings
@@ -382,6 +395,9 @@ class EmbeddingRepo:
                          ON e.ref_kind = 'message' AND m.id = e.ref_id
                   LEFT JOIN users u ON u.user_id = m.user_id
                  WHERE e.chat_id = $1 AND e.embedding IS NOT NULL
+                   AND (e.ref_kind <> 'fact' OR EXISTS (
+                       SELECT 1 FROM facts f WHERE f.id = e.ref_id AND f.chat_id = e.chat_id
+                   ))
                  {"AND e.ref_kind = $4" if ref_kind is not None else ""}
                  ORDER BY e.embedding <=> $2
                  LIMIT $3

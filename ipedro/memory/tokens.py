@@ -21,4 +21,4 @@ def count_tokens(text: str) -> int:
     if _ENC is None:
         # ~4 chars per token is a reasonable rough estimate.
         return max(1, len(text) // 4)
-    return len(_ENC.encode(text))
+    return len(_ENC.encode_ordinary(text))
