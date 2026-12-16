@@ -16,7 +16,7 @@ from aiogram.types import BufferedInputFile, Message, ReactionTypeEmoji
 
 from ipedro import (
     addressed, banter, gif_reaction, history, identity, introspection, madlibs,
-    media_library, poll_maker, relay, reverser, vision,
+    media_library, poll_maker, relay, reverser, vision, welfare,
 )
 from ipedro.bot_messages import track
 from ipedro.capabilities import capability_brief
@@ -28,7 +28,6 @@ from ipedro.automod_media import fetch_automod_media
 from ipedro.handlers.automod import (
     DaleGif, MediaResponse, _automod_response, _kys_response,
 )
-from ipedro.handlers.automod_bits import _KYS_RE
 from ipedro.handlers.duckhunt import (
     attempt_steal, challenge_lock, judge_challenge,
 )
@@ -76,15 +75,6 @@ _BEF_CHALLENGE_TTL_SECONDS = 3600  # 1h
 _BOT_WORD_RE = re.compile(
     r"\b(?:chat)?bot\b|\brobot\b",
     re.IGNORECASE,
-)
-
-# Words that may be someone saying they want to hurt themselves: answered with
-# care (handle_distress in on_message), not with a game, a grudge or a
-# reaction. Kept here rather than in the automod files, which are the owner's
-# bits and stay exactly as written.
-_DISTRESS_RE = re.compile(
-    r"\b(?:(?:kill|neck|hurt|harm|hang|cut)\s*my\s*self|end my life|want to die|"
-    r"suicid\w*|self[ -]?harm|end it all|kms)\b", re.I,
 )
 
 # Telegram's allowed reaction emoji set (subset; the API rejects others).
@@ -184,6 +174,15 @@ def _mentions_pedro(
         ident.name_re.search(text) is not None
         or (ident.answers_to_bot_word and _BOT_WORD_RE.search(text) is not None)
     )
+
+
+def _disclosure(
+    text: str | None, ident: identity.Identity = identity.DALE,
+) -> bool:
+    """welfare.disclosure, knowing what this bot is called: its names and,
+    if it answers to it, "bot"."""
+    names = (ident.name_re, _BOT_WORD_RE) if ident.answers_to_bot_word else (ident.name_re,)
+    return welfare.disclosure(text, names)
 
 
 def _mentions_cat(text: str | None) -> bool:
@@ -612,28 +611,48 @@ def build_router(rt: Runtime) -> Router:
         cfg = await get_or_create_chat_config(rt, msg)
 
         social_group = social and msg.chat.type in ("group", "supergroup")
-        # A distress disclosure must bypass games, grudges, imitation, reactions
-        # and joke triggers, including when a voice note is transcribed below.
+        # Someone telling HIM they want to die or to hurt themselves (a DM, a
+        # reply to him, his name, an `always` chat: what any answer needs,
+        # with no chance roll) is answered with care before games, grudges,
+        # imitation and the bits, and before the /shutup gate too: a muted
+        # member who says that to him still hears back. No model call. A
+        # forward is someone else's words. Everything else, matched or not,
+        # carries on below as if this weren't here; a voice note too, once
+        # it is transcribed further down.
         async def handle_distress(body):
-            if not _DISTRESS_RE.search(body):
+            if getattr(msg, "forward_origin", None) or not _disclosure(body, ident):
                 return False
-            # The owner's kys bit has always answered "kill myself" and its
-            # like, from anyone and anywhere: where it would answer, it does.
-            if (
-                cfg.automod_enabled and cfg.response_policy != "commands"
-                and _KYS_RE.search(body)
+            policy = cfg.response_policy
+            if policy == "commands" or _is_command(body):
+                return False
+            me = await rt.bot.me()
+            if not (
+                msg.chat.type == "private" or policy == "always"
+                or _is_reply_to_bot(msg, me.id)
+                or (policy != "reply" and (
+                    _has_bot_mention(msg, me.username) or _mentions_pedro(body, ident)
+                ))
             ):
                 return False
-            if cfg.response_policy != "commands" and (
-                msg.chat.type == "private" or cfg.response_policy == "always"
-                or _is_reply_to_bot(msg, (await rt.bot.me()).id)
-                or (cfg.response_policy != "reply" and _mentions_pedro(body, ident))
-            ):
-                await msg.reply(
-                    "I'm glad you said something. Are you safe right now? If you might "
-                    "hurt yourself soon, please call local emergency services and get "
-                    "someone you trust to stay with you.", disable_notification=True,
-                )
+            sender = msg.from_user.id if msg.from_user else None
+            sent = await msg.reply(welfare.LINE, disable_notification=True)
+            track(msg.chat.id, sent.message_id, welfare.LINE, replied_to_user_id=sender)
+            # Both turns go in the history like any other exchange, so his
+            # next answer knows what was said, and banter, which stays quiet
+            # after anything serious, sees it. The summarizer gets its turn on
+            # the next message, which keeps this free of model calls.
+            if cfg.memory_enabled:
+                try:
+                    await rt.memory.record_message(
+                        chat_id=msg.chat.id, role="user", content=body,
+                        message_id=msg.message_id, user_id=sender,
+                    )
+                    await rt.memory.record_message(
+                        chat_id=msg.chat.id, role="assistant", content=welfare.LINE,
+                        message_id=sent.message_id, user_id=None,
+                    )
+                except Exception as exc:
+                    log.warning("welfare memory record failed for %s: %s", msg.chat.id, exc)
             return True
 
         if await handle_distress(msg.text or msg.caption or ""):

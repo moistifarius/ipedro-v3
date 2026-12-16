@@ -2,10 +2,11 @@
 
 tests/test_madlibs.py drives the handler with a runtime that has no
 `dale_social`, i.e. the pre-Dale-v4 flow. In production Dale has
-`rt.dale_social = True`: a distress gate runs first, and an uninvited group
-message that no bit answered goes to banter instead of the ambient roll. The
-game's two hooks (the ANSWER intercept and the ASK intercept) must still work
-there, and for a companion bot, and in a private chat.
+`rt.dale_social = True`: someone telling him they want to die gets a welfare
+reply first, and an uninvited group message that no bit answered goes to
+banter instead of the ambient roll. The game's two hooks (the ANSWER intercept
+and the ASK intercept) must still work there, and for a companion bot, and in
+a private chat.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from ipedro import banter, madlibs, ratelimit
+from ipedro import banter, madlibs, ratelimit, welfare
 from ipedro.handlers import chat
 from tests.test_madlibs import (
     STORY, WORDS, Room, _chat_rt, _history,
@@ -98,21 +99,42 @@ async def test_ordinary_and_bit_words_count_as_words_for_social_dale(monkeypatch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("chat_type", ["group", "private"])
-@pytest.mark.parametrize("word", ["kms", "end it all", "50 kms"])
-async def test_a_distress_looking_word_is_not_taken_as_a_word(monkeypatch, chat_type, word):
-    """Pins what the merged tree does, not what is ideal: the distress gate runs
-    before the game, so an answer that matches it ("kms", "end it all", and also
-    "50 kms", kilometres) is neither counted nor nudged, and he sends the
-    safety message to the player. The game waits at the same question."""
+@pytest.mark.parametrize("word", ["kms", "end it all", "50 kms", "suicide squad", "die"])
+async def test_a_grim_looking_word_is_taken_as_a_word(monkeypatch, chat_type, word):
+    """Kilometres, a movie and a verb are words: the welfare reply is for
+    someone saying they want to die, not for the words it is made of."""
     rt, room = _social_rt(monkeypatch), Room(chat_type=chat_type)
     handler = _chat_handler(rt)
     group = chat_type == "group"
     await handler(room.say("dale play mad libs" if group else "play mad libs"))
     ans = room.say(word, to=room.last_id if group else None)
     await handler(ans)
-    assert madlibs._GAMES[42].words == []
+    assert madlibs._GAMES[42].words == [word]
+    assert welfare.LINE not in room.texts
+    rt.openai.chat.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_type", ["group", "private"])
+async def test_saying_you_want_to_die_mid_game_gets_the_welfare_reply(monkeypatch, chat_type):
+    """Said to him during a game, it is answered with care and the game waits
+    at the same question; the next word still counts."""
+    rt, room = _social_rt(monkeypatch), Room(chat_type=chat_type)
+    handler = _chat_handler(rt)
+    group = chat_type == "group"
+    await handler(room.say("dale play mad libs" if group else "play mad libs"))
+    question = madlibs._GAMES[42].prompt_id
+    ans = room.say("i want to die", to=room.last_id if group else None)
+    await handler(ans)
     ans.reply.assert_awaited_once()
-    assert "Are you safe right now" in ans.reply.await_args.args[0]
-    nxt = room.say("banana", to=madlibs._GAMES[42].prompt_id if group else None)
+    assert ans.reply.await_args.args[0] == welfare.LINE
+    assert madlibs._GAMES[42].words == []
+    assert madlibs._GAMES[42].prompt_id == question
+    turns = [(c.kwargs["role"], c.kwargs["content"])
+             for c in rt.memory.record_message.await_args_list]
+    assert turns[-2:] == [("user", "i want to die"), ("assistant", welfare.LINE)]
+    rt.openai.chat.assert_not_awaited()
+    banter.consider.assert_not_awaited()
+    nxt = room.say("banana", to=question if group else None)
     await handler(nxt)
     assert madlibs._GAMES[42].words == ["banana"]

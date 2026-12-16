@@ -11,7 +11,7 @@ from datetime import datetime
 
 from aiogram.types import ReactionTypeEmoji
 
-from ipedro import bot_messages, dale_gifs, gif_reaction, silenced_chats
+from ipedro import bot_messages, dale_gifs, gif_reaction, silenced_chats, welfare
 from ipedro.personas import resolve_persona
 from ipedro.social_memory import (
     ACTIVE_SQL, VOICE, active, decode, feedback, notebook, reception, reflect,
@@ -122,10 +122,13 @@ async def consider(rt, cfg, msg=None, plan=None):
     last = turns[-1]
     if msg is not None and (last.message_id != msg.message_id or not gif_reaction.moment_ok(last.content)):
         return
-    if any(gif_reaction.serious(t.content) for t in turns[-4:]):
+    # Somebody saying they want to die or to hurt themselves is serious
+    # whatever words they used.
+    if any(gif_reaction.serious(t.content) or welfare.disclosure(t.content)
+           for t in turns[-4:]):
         return
-    if plan and (gif_reaction.serious(plan["original"]) or
-                 await has_flag(rt.db, chat_id, plan["subject"], "shutup")):
+    if plan and (gif_reaction.serious(plan["original"]) or welfare.disclosure(plan["original"])
+                 or await has_flag(rt.db, chat_id, plan["subject"], "shutup")):
         return
     history = await feedback(rt.db, chat_id)
     wait = cooldown(history)
