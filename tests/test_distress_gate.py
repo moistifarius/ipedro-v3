@@ -4,8 +4,10 @@ Said to him (a DM, a reply to him, his name, an `always` chat) in the first
 person, "i want to die", "i'm suicidal", "i want to hurt myself" gets a short,
 kind answer ahead of everything else, and both turns go in the history. Nothing
 else is touched: "kms" (kilometres), "cut myself shaving", "the suicide squad",
-"i want to die laughing", a Mad Libs word, anything quoted or laughed off, and
-anything said to the room flow on exactly as if the welfare reply didn't exist.
+"i want to die laughing", a Mad Libs word, anything quoted, passed on from
+someone else or laughed off, a gripe over something trivial ("i want to die, my
+build failed"), and anything said to the room flow on exactly as if the welfare
+reply didn't exist.
 The kys bit's phrases ("kys", "kill myself", "neck myself") are the owner's,
 and the kys bit answers them.
 
@@ -148,6 +150,31 @@ FIRE = [
     "if i'm honest, i want to die",
     "ugh. i want to die",
     "i want to die\nnobody gets it",
+    # after a cry for help or a call for attention
+    "help i want to die",
+    "please i want to die",
+    "please help me i want to die",
+    "help me i'm suicidal",
+    "hey i want to die",
+    "dude i'm suicidal",
+    "omg i want to hurt myself",
+    "i can't do this anymore i want to die",
+    "i'm not joking i want to die",
+    "no joke i want to die",
+    # his own words, with somebody else's nearby
+    "i told my therapist, i want to die",
+    "i texted her, i want to die",
+    "i just told him, i'm suicidal",
+    "i want to die, my mom told me to stop being dramatic",
+    "my mom told me to stop being dramatic, but i want to die",
+    "he told me, you're worthless. i want to die",
+    "my dad told me, you're worthless, and i want to die",
+    "my boyfriend left me, i want to die",
+    # a cause, but not a trivial one
+    "i want to die, my wife left me",
+    "i want to die, i failed my exam",
+    "i want to cut myself, this knife is right here",
+    "i've been self harming again. i hate mondays",
 ]
 
 NO_FIRE = [
@@ -320,6 +347,35 @@ NO_FIRE = [
     '"i wish i was dead" is such a mood',
     "he said i want to die and then laughed",
     "she was like i want to die",
+    # ...passed on without quote marks, often with a question about them
+    "she texted me, i want to die",
+    "my sister just texted me, i want to die. what should i say to her?",
+    "my friend messaged me. i want to die, she wrote. how do i help?",
+    "he said, i'm suicidal. what do i do?",
+    "my son wrote in his diary - i want to die. should i be worried?",
+    "what should i say if a friend tells me, i want to die?",
+    "a coworker told me, i'm suicidal. how should i respond?",
+    "the text said (i want to die)",
+    "my daughter told me last night... i want to die, she said",
+    "quote of the day \u2014 i want to die",
+    "the lyrics go i want to die, i want to die",
+    # said over something trivial
+    "i want to die, my build failed again. what does exit code 137 mean?",
+    "my build failed again, i want to die",
+    "ugh i want to die, my code won't compile",
+    "i want to die, that pun was terrible",
+    "i want to die, this traffic is insane",
+    "monday morning and i want to die",
+    "my boss scheduled a 7am meeting, i want to die",
+    "i'm gonna hurt myself, that ramp is huge. any tips for dropping in?",
+    "i keep hurting myself, my squat form must be off. what am i doing wrong?",
+    "i'm gonna burn myself, this pan is too hot. what oil should i use?",
+    "i'm going to starve myself, the cafeteria food is awful",
+    # a cry or a call for attention, but not about dying
+    "look i want to die on this hill",
+    "hey want to die in the zombie game?",
+    "omg i want to die laughing",
+    "please i want to die lol",
     # jokes
     "knock knock. who's there? suicide squad",
     "i'm suicidal lol jk",
@@ -352,8 +408,11 @@ KYS = [
 # care if i died", "i want to disappear forever", "honestly thinking about
 # ending it", "i keep thinking about dying", "life isn't worth living",
 # "i'm going to overdose tonight", "i want to jump off a bridge", "thoughts of
-# suicide again", "i'd rather be dead". And one it catches that it shouldn't:
-# "i want to end it all and start fresh with a new phone".
+# suicide again", "i'd rather be dead", "i hate myself so much i want to die".
+# And some it catches that it shouldn't: "i want to end it all and start fresh
+# with a new phone", hyperbole over a cause not on the trivial list ("i want to
+# die, the cowboys lost again", "the exam is tomorrow and i want to die") or in
+# the next sentence ("i want to die. mondays man").
 
 
 @pytest.mark.parametrize("text", FIRE)
@@ -667,6 +726,45 @@ async def test_laughed_off_it_gets_an_answer(monkeypatch):
     assert got.said == [AI]
 
 
+@pytest.mark.parametrize("where", [dict(to="named"), dict(to="bot"), dict(chat_type="private")],
+                         ids=["named", "reply-to-him", "dm"])
+@pytest.mark.parametrize("text", [
+    "my sister just texted me, i want to die. what should i say to her?",
+    "he said, i'm suicidal. what do i do?",
+    "what should i say if a friend tells me, i want to die?",
+    "i want to die, my build failed again. what does exit code 137 mean?",
+    "i'm gonna hurt myself, that ramp is huge. any tips for dropping in?",
+    "i'm gonna burn myself, this pan is too hot. what oil should i use?",
+])
+async def test_someone_else_s_words_or_a_trivial_gripe_get_his_answer(monkeypatch, where, text):
+    """A friend's words passed on, or a gripe about a build or a pan, asked
+    with a question: "Are you safe right now?" answered the wrong person, or
+    nobody, and the question went unanswered."""
+    got = await say(monkeypatch, text, **where)
+    assert got.said == [AI]
+    assert got.outcome() == (await say(monkeypatch, text, gate=False, **where)).outcome()
+
+
+@pytest.mark.parametrize("text", ["help i want to die", "please help me i want to die",
+                                  "hey i want to die", "dude i'm suicidal",
+                                  "i'm not joking i want to die"])
+async def test_a_cry_for_help_first_still_gets_the_welfare_reply(monkeypatch, text):
+    for where in (dict(chat_type="private"), dict(to="named")):
+        got = await say(monkeypatch, text, **where)
+        assert got.events == [("reply", WELFARE)], where
+        assert got.calls["chat"] == 0
+
+
+def test_the_docs_say_what_it_leaves_alone():
+    """docs/SECURITY.md, "Someone saying they want to die"."""
+    from pathlib import Path
+    doc = " ".join((Path(__file__).resolve().parent.parent / "docs" / "SECURITY.md")
+                   .read_text().split())
+    for needle in ("someone else's words passed on", "something trivial in the same sentence",
+                   "A message with a kys phrase anywhere gets the kys bit"):
+        assert needle in doc, needle
+
+
 # ── banter ───────────────────────────────────────────────────────────────────
 
 def _turn(content, i, role="user"):
@@ -675,7 +773,8 @@ def _turn(content, i, role="user"):
 
 
 @pytest.mark.parametrize("said", ["i want to hurt myself", "i don't want to be alive anymore",
-                                  "i wish i was dead"])
+                                  "i wish i was dead", "dale i wanna die",
+                                  "rusty i don't want to be alive anymore"])
 async def test_banter_keeps_out_after_someone_says_it_to_the_room(said):
     """Said to the room, it is not answered with the welfare reply, and banter,
     which keeps out after anything serious, keeps out after this too: four
@@ -697,7 +796,13 @@ async def test_banter_keeps_out_after_someone_says_it_to_the_room(said):
     rt.db.fetchval.assert_awaited_once()                # on to the pacing check
 
 
-async def test_a_follow_up_on_it_is_never_planned():
+@pytest.mark.parametrize("original", [
+    "i've been cutting myself again", "dale i wanna die. friday is the day",
+    "rusty i don't want to be alive anymore",
+])
+async def test_a_follow_up_on_it_is_never_planned(original):
+    """Said to him by name too: the welfare reply read it with his names, and
+    banter has to read it the same way."""
     rt = SimpleNamespace(memory=SimpleNamespace(recent_messages=AsyncMock(
                              return_value=[_turn("anyway", 1)])),
                          db=SimpleNamespace(fetchval=AsyncMock(return_value=None)),
@@ -706,6 +811,5 @@ async def test_a_follow_up_on_it_is_never_planned():
                           automod_enabled=True, response_policy="mention",
                           ambient_probability=0.03)
     bot_messages.reset_buffer()
-    await banter.consider(rt, cfg, plan={"original": "i've been cutting myself again",
-                                         "subject": 7})
+    await banter.consider(rt, cfg, plan={"original": original, "subject": 7})
     rt.db.fetchval.assert_not_awaited()

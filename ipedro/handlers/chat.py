@@ -682,7 +682,6 @@ def build_router(rt: Runtime) -> Router:
             and msg.from_user is not None
             and _challenge_text
             and not _is_command(_challenge_text)
-            and not (social_group and _mentions_pedro(_challenge_text, ident))
         ):
             challenge = None
             if msg.reply_to_message is not None:
@@ -1183,19 +1182,23 @@ def build_router(rt: Runtime) -> Router:
 
         # Dale's banter takes over one thing only: what he does with a group
         # message nobody asked him about, once every bit has had its turn. On,
-        # it stands in for the ambient roll below; off, the roll runs as ever.
+        # it stands in for what the ambient roll below leads to; off, the roll
+        # runs as ever. The roll is still made either way, so the credit line
+        # lands exactly where it always did.
         banter_turn = social_group and not invited and banter.enabled(cfg)
-        if banter_turn or not should_respond(
+        rolled = should_respond(
             cfg.response_policy, incoming,
             ambient_probability=cfg.ambient_probability,
-        ):
+        )
+        if banter_turn or not rolled:
             # "Taking credit": when a positive line is spotted, Pedro
             # occasionally inserts itself even when policy wouldn't reply.
             # Skipped under the explicit commands-only opt-out, and for any
             # bot that isn't Dale: the lines are his.
             credit_taken = False
             if (
-                ident.dale_flavor
+                not rolled
+                and ident.dale_flavor
                 and cfg.response_policy != "commands"
                 and _POSITIVITY_RE.search(typed)
                 and random.random() < _CREDIT_PROBABILITY

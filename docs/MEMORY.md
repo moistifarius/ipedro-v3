@@ -79,7 +79,8 @@ above:
   it), `messages.dale_rejected` a "bad bot" or a short telling-off, and
   `dale_reactions` the reactions people leave on them.
 - **`dale_state`**: per group, how far the notebook has read and when he last
-  looked for a chance to chime in, chimed in, and followed up.
+  looked for a chance to chime in, chimed in, and followed up. Removing one
+  message (`/unlearn`) leaves it as it is.
 
 The notes and how his recent lines went are shown to the model as quoted data
 when he answers in that group (up to eight notes, most relevant first), when he
@@ -167,8 +168,8 @@ replies deep and one every 20 seconds per chat. `bot_posts` keeps a day.
 
 Use `/memory_wipe [chat_id] [facts]` (bot admins, in a DM): it clears the
 messages, summaries, embeddings and picture library for that chat, and the
-facts too with `facts`. Dale's notes, the feedback on his lines and how far his
-notebook has read go with the messages they point at. By hand:
+facts too with `facts`. Dale's notes and the feedback on his lines go with the
+messages they point at, and how far his notebook has read is cleared too. By hand:
 
 ```sql
 DELETE FROM embeddings    WHERE chat_id = <id>;
@@ -176,6 +177,7 @@ DELETE FROM media_library WHERE chat_id = <id>;
 DELETE FROM facts         WHERE chat_id = <id>;
 DELETE FROM summaries     WHERE chat_id = <id>;
 DELETE FROM messages      WHERE chat_id = <id>;
+DELETE FROM dale_state    WHERE chat_id = <id>;
 ```
 
 Other bots' lines can reappear after a wipe: they arrive again the next time

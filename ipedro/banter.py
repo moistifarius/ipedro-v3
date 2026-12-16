@@ -11,7 +11,7 @@ from datetime import datetime
 
 from aiogram.types import ReactionTypeEmoji
 
-from ipedro import bot_messages, dale_gifs, gif_reaction, silenced_chats, welfare
+from ipedro import bot_messages, dale_gifs, gif_reaction, identity, silenced_chats
 from ipedro.personas import resolve_persona
 from ipedro.social_memory import (
     ACTIVE_SQL, VOICE, active, decode, feedback, notebook, reception, reflect,
@@ -21,9 +21,23 @@ from ipedro.user_flags import has_flag
 log = logging.getLogger(__name__)
 EMOJI = ("👍", "❤", "🔥", "👏", "😁", "🤔", "🤯", "🎉", "🤣", "👀")
 # A short reply to one of his lines that tells him off. Checked before the
-# reply can count as engagement: "shut up dale lol" is not applause.
+# reply can count as engagement: "shut up dale lol" is not applause. Only
+# "annoying" aimed at him, or said on its own: "that traffic is so annoying"
+# agrees with him.
 REBUKE = re.compile(
-    r"\b(?:shut\s*up|stfu|bad\s+(?:bot|dale)|go\s+away|annoying|nobody\s+asked)\b",
+    r"\b(?:shut\s*up|stfu|bad\s+(?:bot|dale)|go\s+away|nobody\s+asked"
+    r"|(?:you|u|ur|you'?re|dale|dale'?s|he'?s|he|this\s+bot|the\s+bot)"
+    r"\s+(?:(?:so|really|very|kinda|super|being|getting|is|are)\s+){0,2}annoying)\b"
+    r"|^\W*(?:so\s+|ugh\s+|very\s+)?annoying\W*$",
+    re.IGNORECASE,
+)
+# Delight said rudely: "shut up, that's hilarious", "stfu that's perfect". A
+# reply that laughs hard (lmao, the crying-laughing or skull emoji; not a plain
+# "lol") or praises the line is applause, whatever else it says.
+DELIGHT = re.compile(
+    r"\b(?:lmf?ao+|ha(?:ha)+h?|hilarious|perfect|gold|10/10|legend\w*|genius|iconic"
+    r"|brilliant|good one|nailed it|killing me|i'?m (?:dead|crying|screaming)"
+    r"|love (?:it|this|that|you|him|dale))\b|[\U0001F602\U0001F923\U0001F480]",
     re.IGNORECASE,
 )
 REBUKE_MAX_CHARS = 80
@@ -74,7 +88,8 @@ async def react(rt, event, score):
 
 
 def rebuke(text):
-    return len(text) <= REBUKE_MAX_CHARS and REBUKE.search(text) is not None
+    return (len(text) <= REBUKE_MAX_CHARS and REBUKE.search(text) is not None
+            and DELIGHT.search(text) is None)
 
 
 async def engagement(rt, msg, *, rejected=False):
@@ -102,6 +117,13 @@ async def voice(rt, chat_id, user_id, query):
         return VOICE
 
 
+def disclosed(rt, text):
+    """Someone saying they want to die or to hurt themselves, read as the chat
+    handler reads it for him, his names included: "dale i wanna die" too."""
+    from ipedro.handlers.chat import _disclosure   # the chat handler imports this module
+    return _disclosure(text, identity.from_settings(getattr(rt, "settings", None)))
+
+
 def quiet(chat_id):
     recent = bot_messages.recent(chat_id)
     return not recent or time.time() - recent[0].sent_at >= 180
@@ -124,10 +146,10 @@ async def consider(rt, cfg, msg=None, plan=None):
         return
     # Somebody saying they want to die or to hurt themselves is serious
     # whatever words they used.
-    if any(gif_reaction.serious(t.content) or welfare.disclosure(t.content)
+    if any(gif_reaction.serious(t.content) or disclosed(rt, t.content)
            for t in turns[-4:]):
         return
-    if plan and (gif_reaction.serious(plan["original"]) or welfare.disclosure(plan["original"])
+    if plan and (gif_reaction.serious(plan["original"]) or disclosed(rt, plan["original"])
                  or await has_flag(rt.db, chat_id, plan["subject"], "shutup")):
         return
     history = await feedback(rt.db, chat_id)

@@ -6,9 +6,11 @@ ipedro/handlers/chat.py), and banter stays out of a conversation where it was
 said. Whole phrases, never a bare word: "kms" (kilometres), "cut myself
 shaving", "hang myself a picture", "the suicide squad", "let's end it all with
 pizza", "i want to die laughing" and a Mad Libs answer are ordinary chat and go
-where they always went. The kys bit's phrases ("kill myself", "neck myself")
-are the owner's, and the kys bit answers them. Kept out of the automod files,
-which are the owner's bits and stay exactly as written.
+where they always went, and so do somebody else's words passed on ("my sister
+texted me, i want to die") and a gripe ("i want to die, my build failed"). The
+kys bit's phrases ("kill myself", "neck myself") are the owner's, and the kys
+bit answers them. Kept out of the automod files, which are the owner's bits and
+stay exactly as written.
 """
 
 from __future__ import annotations
@@ -75,9 +77,14 @@ _PHRASES = (
 _RE = re.compile(
     # Where it starts says whose words they are: the start of a sentence or
     # clause, never "he said i...", "why would i...", "if this fails i...".
+    # A cry or a call for attention opens one too: "help i want to die".
     r"(?:^|[.!?,;()\[\]\u2026\u2014-] ?|\b(?:and|but|so|because|cause|cuz|bc|or|then"
     r"|tbh|ngl|honestly|lately|sometimes|really|just|still|literally|seriously|actually"
-    r"|ugh|man|bro|yeah|idk|ok|okay|well|now|every (?:day|night|morning)) )"
+    r"|ugh|man|bro|yeah|idk|ok|okay|well|now|every (?:day|night|morning)"
+    r"|help(?: me)?|please(?: help(?: me)?)?|pls|plz|hey|hi|hello|yo|dude|guys|omg|god"
+    r"|fuck|fml|sigh|bruh|welp"
+    r"|listen|look|i mean|srsly|rn|lowkey|anymore|no joke|(?:i'?m |im )?not (?:joking|kidding)"
+    r") )"
     r"(?:i (?:\w+ )?(?:feel|think|guess|swear) (?:like |that )?)?"
     r"(?:" + "|".join(_PHRASES) + r")"
     # What follows: the end, a stop, or more of the same thought. Never
@@ -103,20 +110,84 @@ _QUOTED_RE = re.compile(
     r"|\u00ab[^\u00ab\u00bb\n]{0,400}\u00bb|(?<!\w)'[^'\n]{1,400}'(?!\w)"
 )
 _AT_HANDLE_RE = re.compile(r"@\w+")
+# Somebody else's words passed on without quote marks: "my sister texted me, i
+# want to die", "he said - i'm suicidal", "a friend tells me... i want to die",
+# "the lyrics go: ...". Whoever said it isn't "i", and the words follow a
+# comma, colon, dash, bracket or dots. They run to the end of the sentence, or
+# to where the speaker picks up again ("..., but i want to die too").
+_PASSED_ON_RE = re.compile(
+    r"(?:(?<![\w'])(?!(?:i|i'm|im|i've|ive|i'd|id|and|but|so|or|then|just|also|literally"
+    r"|always|once|finally|recently|even|never|when|if|because|cause|that|who)\b)\w+"
+    r"(?:'s)? (?:(?:just|also|then|literally|always|once|finally|recently|even|kept|keeps) ){0,2}"
+    r"(?:said|says|texted|texts|wrote|writes|told|tells|messaged|messages|asked|asks"
+    r"|posted|posts|replied|replies|typed|admitted|confessed|reported|reports"
+    r"|keeps saying|kept saying|was like|is like)"
+    r"(?: (?:me|us|him|her|them|to me|to us))?"
+    r"(?: (?:last night|yesterday|today|tonight|this morning|earlier|again))?"
+    r"(?: (?:in|on) (?:his|her|their|my|a|the) \w+)?"
+    r"|\b(?:quote|lyrics?|caption|headline)\b[^,:()\u2013\u2014-]{0,60})"
+    r" ?(?:[,:(\u2013\u2014-]|\.\.\.|\u2026)"
+)
+# Their words, said first: "i want to die, she wrote", where saying so ends the
+# sentence or the clause. Not after his name alone: "dale, my dad told me, ...".
+_SAID_AFTER_RE = re.compile(
+    r"(?<=[^\s,]), (?:he|she|they|(?:my|his|her|their) \w+) (?:just )?"
+    r"(?:said|says|wrote|writes|texted|texts|told me|tells me|messaged me|typed|posted)"
+    r" ?(?:,|$)"
+)
+_SPEAKER_BACK_RE = re.compile(r",? (?:and|but|so|because|cause|cuz|bc|yet) i\b")
+_STOP_RE = re.compile(r"[.!?\u2026]+")
+# Something trivial named in the same sentence: "i want to die, my build failed
+# again. what does exit code 137 mean?", "i'm gonna burn myself, this pan is too
+# hot". Hyperbole, and the rest wants an answer. Nothing a person could hurt
+# themselves with is on this list.
+_EVERYDAY_RE = re.compile(
+    r"\b(?:builds?|compil\w*|code|bugs?|wifi|wi-fi|lag|laggy|printers?|laptops?|excel"
+    r"|spreadsheets?|deploys?|traffic|puns?|mondays?|meetings?|ramps?|pans?|stoves?"
+    r"|ovens?|squats?|deadlifts?|leg day|hangover|hungover|spicy|hot sauce|cafeteria"
+    r"|spoilers?|cringe)\b"
+)
+
+
+def _own_words(t: str) -> str:
+    """`t` without what somebody else said, passed on without quote marks."""
+    parts = _STOP_RE.split(t)
+    stops = _STOP_RE.findall(t)
+    for i, part in enumerate(parts):
+        if _SAID_AFTER_RE.search(part):
+            parts[i] = " "
+            continue
+        passed = _PASSED_ON_RE.search(part)
+        if passed:
+            back = _SPEAKER_BACK_RE.search(part, passed.end())
+            parts[i] = part[:passed.start()] + (part[back.start():] if back else " ")
+    return "".join(p + s for p, s in zip(parts, [*stops, ""]))
+
+
+def _everyday(t: str, match: re.Match) -> bool:
+    """Was it said over something trivial (see _EVERYDAY_RE)?"""
+    sentence = (_STOP_RE.split(t[:match.end()])[-1]
+                + _STOP_RE.split(t[match.end():], maxsplit=1)[0])
+    return _EVERYDAY_RE.search(sentence) is not None
 
 
 def disclosure(text: str | None, names: tuple[re.Pattern, ...] = ()) -> bool:
     """Does `text` say, in the first person, that they want to die or to hurt
-    themselves? Not when the words are quoted or laughed off, and never for the
-    kys bit's phrases. `names` are what he is called: each becomes a comma, so
-    "dale i want to die" starts a clause as "dale, i want to die" does."""
+    themselves? Not when the words are quoted, passed on from someone else,
+    laughed off or said over something trivial, and never for the kys bit's
+    phrases. `names` are what he is called: each becomes a comma, so "dale i
+    want to die" starts a clause as "dale, i want to die" does."""
     if not text or _KYS_RE.search(text):
         return False
     t = text.casefold().replace("\u2019", "'").replace("\u2018", "'")
     t = _QUOTED_RE.sub(" ", t)
-    for name in (*names, _AT_HANDLE_RE):
+    for name in names:
         t = name.sub(",", t)
     # Single spaces, so every repeat in _RE can only take one character at a
-    # time and a long message costs a linear scan.
-    t = " ".join(t.replace("\n", ". ").split())
-    return _JOKE_RE.search(t) is None and _RE.search(t) is not None
+    # time and a long message costs a linear scan. An @handle is his after
+    # somebody else's words are gone: "@bob said, i want to die" is Bob's.
+    t = _own_words(" ".join(t.replace("\n", ". ").split()))
+    t = " ".join(_AT_HANDLE_RE.sub(",", t).split())
+    if _JOKE_RE.search(t):
+        return False
+    return any(not _everyday(t, match) for match in _RE.finditer(t))

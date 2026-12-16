@@ -9,14 +9,15 @@ these drive the real `on_message` handler and hold Dale (`rt.dale_social`) to
 what the same message gets from the same bot without it.
 
 Banter takes over one thing only: what Dale does with an UNINVITED group
-message once every bit has had its turn. On, it stands in for the ambient
-roll; off, that roll runs as it always did.
+message once every bit has had its turn. On, it stands in for what the
+ambient roll leads to (the roll itself, and the credit line after a miss, stay
+main's); off, that roll runs as it always did.
 """
 
 from __future__ import annotations
 
 import random
-from datetime import timezone
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -27,6 +28,7 @@ from ipedro import (
     ratelimit,
 )
 from ipedro.automod_types import DaleGif, MediaResponse
+from ipedro.duckhunt.service import PendingBefChallenge
 from ipedro.handlers import chat
 from ipedro.handlers.automod_bits import _AUTOMOD_TRIGGERS, _KYS_LINES
 from ipedro.memory.context_builder import BuiltContext
@@ -121,7 +123,7 @@ def _refill(rt, cfg):
 async def play(
     monkeypatch, text, *, social=True, chat_type="group", policy="mention",
     prob=0.03, roll=None, banter_on=False, memory=True, to=None, companion=False,
-    react=0.0, gif=0.0, credit=0.0, gif_lands=False, consider=False,
+    react=0.0, gif=0.0, credit=0.0, gif_lands=False, consider=False, challenge=None,
 ):
     """Run the real chat handler on one message.
 
@@ -132,6 +134,9 @@ async def play(
               the credit lines (0.0 never, 1.0 always)
     gif_lands whether the ambient GIF, once rolled, finds one that fits
     consider  what banter.consider returns (an exception: what it raises)
+    challenge None, "own" (the sender owes a captcha in this chat, duck hunt
+              on) or "theirs" (somebody else's, whose prompt is the message
+              `to="bot"` replies to)
     """
     random.seed(1234)
     addressed.reset()           # nobody has spoken here yet
@@ -151,6 +156,18 @@ async def play(
     )
     rt, handler = _handler_for(social, companion)
     _refill(rt, cfg)
+    if challenge:
+        cfg.duckhunt_enabled = True
+        pending = PendingBefChallenge(
+            chat_id=42, user_id=7 if challenge == "own" else 999, challenge="RMY4X",
+            kind="captcha", prompt_message_id=55, created_at=datetime.now(timezone.utc),
+        )
+        rt.duckhunt = SimpleNamespace(
+            find_bef_challenge_by_prompt=_stub(pending if challenge == "theirs" else None),
+            get_bef_challenge=_stub(pending if challenge == "own" else None),
+            clear_bef_challenge=_stub(), claim_bef_challenge=_stub(True),
+            active_duck=_stub(None),
+        )
 
     async def _chat(*a, **k):
         calls["chat"] += 1
@@ -373,6 +390,62 @@ async def test_the_thanks_line_answers_dale_s_groups(monkeypatch, text, chat_typ
     dale.consider.assert_not_awaited()
 
 
+# ── a duck-hunt answer comes first ───────────────────────────────────────────
+
+OWED = [
+    pytest.param("thanks dale", None, id="thanks"),
+    pytest.param("kys", "named", id="kys"),
+    pytest.param("my cat is so fat", "named", id="cat"),
+    pytest.param("RMY4X", "named", id="named-answer"),
+    pytest.param("anyone know a plumber", "named", id="question"),
+]
+
+
+@pytest.mark.parametrize("banter_on", BANTER)
+@pytest.mark.parametrize("chat_type", GROUPS)
+@pytest.mark.parametrize("text, to", OWED)
+async def test_a_member_who_owes_a_captcha_is_judged_even_naming_dale(
+    monkeypatch, text, to, chat_type, banter_on,
+):
+    """While a member owes a duck-hunt answer, whatever they type is the
+    answer, before every bit and every reply, his name or not: a version of
+    the Dale group work let a message naming him skip the judge, so "thanks
+    dale" got the thanks line and "dale RMY4X" a paid reply."""
+    dale, other = await both(monkeypatch, text, to=to, chat_type=chat_type,
+                             banter_on=banter_on, challenge="own")
+    assert dale.outcome() == other.outcome()
+    assert dale.events == [("reply", "Not quite. Try again.")]
+    assert dale.calls["chat"] == 0 and dale.calls["classifier"] == 0
+    assert dale.rt.duckhunt.get_bef_challenge.awaits == 1
+    dale.consider.assert_not_awaited()
+
+
+@pytest.mark.parametrize("chat_type", GROUPS)
+async def test_the_right_answer_naming_nobody_still_clears_it(monkeypatch, chat_type):
+    dale, other = await both(monkeypatch, "RMY4X", chat_type=chat_type, challenge="own")
+    assert dale.outcome() == other.outcome()
+    assert dale.events == [("reply", "OK, you may try `bef` again.")]
+
+
+@pytest.mark.parametrize("chat_type", GROUPS)
+async def test_answering_someone_else_s_prompt_naming_dale_is_a_try_at_their_duck(
+    monkeypatch, chat_type,
+):
+    tries = []
+
+    async def attempt_steal(rt, msg, challenge):
+        tries.append((msg.text, challenge.user_id))
+        return True
+
+    monkeypatch.setattr(chat, "attempt_steal", attempt_steal)
+    for social in (True, False):
+        got = await play(monkeypatch, "dale RMY4X", social=social, to="bot",
+                         chat_type=chat_type, banter_on=True, challenge="theirs")
+        assert got.events == [] and got.calls["chat"] == 0
+        got.consider.assert_not_awaited()
+    assert tries == [("dale RMY4X", 999)] * 2
+
+
 # ── cat facts ────────────────────────────────────────────────────────────────
 
 CATS = [
@@ -465,14 +538,26 @@ async def test_the_credit_lines_land_for_dale_in_a_group(monkeypatch, text, chat
     dale.consider.assert_not_awaited()          # the credit line took the message
 
 
-async def test_where_banter_replaced_the_roll_the_credit_line_still_gets_its_turn(monkeypatch):
-    """A roll that would have sent an AI reply is banter's now; the credit
-    line, a bit, comes first, and banter only sees what it left."""
-    got = await play(monkeypatch, "this is awesome", policy="ambient", roll="hit",
-                     credit=1.0, banter_on=True)
-    assert got.events == [("answer", got.said[0])] and got.said[0] in chat._CREDIT_LINES
-    assert got.calls["chat"] == 0
-    got.consider.assert_not_awaited()
+@pytest.mark.parametrize("chat_type", GROUPS)
+@pytest.mark.parametrize("text", CREDIT)
+async def test_with_banter_on_the_credit_line_lands_where_main_s_roll_put_it(monkeypatch, text, chat_type):
+    """Main rolls the ambient chance first, and only a miss can take credit:
+    a hit went to the AI reply. Banter stands in for what that roll led to,
+    never for the roll, so it changes nothing about where the credit line
+    lands. A hit is banter's to answer; a miss takes credit, as ever."""
+    for roll in ("hit", "miss"):
+        off = await play(monkeypatch, text, chat_type=chat_type, policy="ambient",
+                         roll=roll, credit=1.0)
+        on = await play(monkeypatch, text, chat_type=chat_type, policy="ambient",
+                        roll=roll, credit=1.0, banter_on=True)
+        credit_off = [line for line in off.said if line in chat._CREDIT_LINES]
+        assert [line for line in on.said if line in chat._CREDIT_LINES] == credit_off, roll
+        if roll == "hit":
+            assert off.said == [AI] and on.events == [] and on.calls["chat"] == 0
+            on.consider.assert_awaited_once()
+        else:
+            assert len(credit_off) == 1 and on.outcome() == off.outcome()
+            on.consider.assert_not_awaited()
 
 
 # ── what banter takes over, and what it doesn't ──────────────────────────────

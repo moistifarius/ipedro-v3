@@ -390,7 +390,8 @@ Reply to one of the bot's messages with "bad bot" or "bad <any of its
 names>" (Dale: dale, rusty, pedro, dude, duder, boomhauer) to make it
 delete that message. Another bot run with `/newbot` takes "bad <its own
 names>". Where Dale's `banter` is on, it also marks the line unwelcome, and so
-does a short telling-off in reply ("shut up dale", "stfu", "nobody asked").
+does a short telling-off in reply ("shut up dale", "stfu", "nobody asked"), but
+not one that laughs hard or praises it ("shut up, that's hilarious").
 
 ### Canned bits and unprompted replies
 What he does with a message before any model reply, in this order. Each fires the
@@ -416,9 +417,11 @@ want to die or to hurt themselves, who gets a short, fixed welfare reply; see
 - **A message nobody aimed at him.** Under `always` he answers it, under
   `ambient` with the chat's `ambient` chance; otherwise he lets it pass, and on a
   positive one Dale takes the credit one time in four instead. Where Dale's
-  `banter` is on, banter takes the place of that chance (under `mention` too):
-  once the credit line has had its roll, it decides whether to chime in with a
-  quip, an emoji or a GIF, or to let it pass (its default). It only looks at
+  `banter` is on, banter takes over what that chance leads to (under `mention`
+  too): the chance is still rolled and the credit line lands exactly as above,
+  but in place of the answer a hit would bring, or the silence of a miss, banter
+  decides whether to chime in with a quip, an emoji or a GIF, or to let it pass
+  (its default). It only looks at
   the short statements an unprompted GIF would, never within three minutes of
   his last message or two of its last look, and after chiming in it waits 20
   minutes to six hours, longer when that went down badly.

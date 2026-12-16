@@ -740,9 +740,13 @@ CREATE TABLE IF NOT EXISTS dale_notes (
 CREATE INDEX IF NOT EXISTS dale_notes_recent ON dale_notes(chat_id, learned_at DESC);
 CREATE TABLE IF NOT EXISTS dale_state (
     chat_id BIGINT PRIMARY KEY REFERENCES chats(chat_id) ON DELETE CASCADE,
-    through_id BIGINT REFERENCES messages(id) ON DELETE CASCADE,
+    through_id BIGINT,
     last_check TIMESTAMPTZ,
     last_post TIMESTAMPTZ,
     last_followup TIMESTAMPTZ,
     last_trigger BIGINT
 );
+-- How far the notebook has read is a position, not a link: removing one
+-- message (/unlearn) must not reset it, nor the pacing kept on the same row.
+-- A conversation wipe clears the row itself (MemoryStore.wipe_conversation).
+ALTER TABLE dale_state DROP CONSTRAINT IF EXISTS dale_state_through_id_fkey;

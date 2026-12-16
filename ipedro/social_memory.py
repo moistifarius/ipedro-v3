@@ -106,7 +106,7 @@ def validated(items, turns: list[StoredMessage]):
             continue
         topic = " ".join(topic.lower().split())[:60]
         detail = " ".join(detail.split())[:240]
-        if not topic or not detail or "\x00" in topic + detail:
+        if not topic or not detail or "\x00" in topic + detail or not _storable(topic + detail):
             continue
         hours = item.get("hours") if kind == "followup" else None
         if kind == "followup" and (
@@ -114,6 +114,16 @@ def validated(items, turns: list[StoredMessage]):
         ):
             continue
         yield source.id, kind, subject, topic, detail, confidence, hours
+
+
+def _storable(text: str) -> bool:
+    """Can Postgres take it? A lone surrogate ("\\ud83c" in the reply's JSON)
+    can't be encoded, and one such note would fail the whole save."""
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 async def feedback(db, chat_id):
@@ -169,10 +179,17 @@ async def notebook(db, chat_id, user_id=None, subject=""):
     return {"notes": notes, "recent reception (never repeat verbatim)": examples[:5]}
 
 
-# Chats whose last notebook call got no reply: chat_id -> (next try, failures).
-# Waits 5, 10, 20 and 40 minutes, then 60 until a reply comes back. In memory
-# only: a restart just tries again.
+# Chats whose last notebook call got no reply, or whose notes could not be
+# saved: chat_id -> (next try, failures). Waits 5, 10, 20 and 40 minutes, then
+# 60 until a pass goes through. In memory only: a restart just tries again.
 _RETRY: dict[int, tuple[float, int]] = {}
+# The lines those failures were on: chat_id -> (cursor, failed tries). Lines
+# that fail _WINDOW_TRIES times in a row are skipped without another call, as
+# for a reply that isn't a notes list: lines the model never answers (an empty
+# or withheld reply) must not hold the notebook there for good, paying for
+# them every hour.
+_STUCK: dict[int, tuple[int | None, int]] = {}
+_WINDOW_TRIES = 4
 
 
 def _waiting(chat_id: int) -> bool:
@@ -185,6 +202,12 @@ def _failed(chat_id: int) -> int:
     minutes = min(60, 5 * 2 ** (failures - 1))
     _RETRY[chat_id] = (time.monotonic() + minutes * 60, failures)
     return minutes
+
+
+def _tried(chat_id: int, cursor: int | None) -> None:
+    """One more failed try on the lines after `cursor`."""
+    last, tries = _STUCK.get(chat_id, (cursor, 0))
+    _STUCK[chat_id] = (cursor, tries + 1 if last == cursor else 1)
 
 
 async def reflect(rt, chat_id):
@@ -205,67 +228,85 @@ async def reflect(rt, chat_id):
          t.role, t.author_name if t.role == "user" else "Dale", t.content[:420]]
         for i, t in enumerate(turns, 1) if t.message_id
     ]
-    data = await notebook(rt.db, chat_id)
-    data["lines"] = lines
-    data["now"] = now.astimezone(rt.settings.tzinfo).isoformat(timespec="minutes")
-    try:
-        raw = await rt.openai.cheap_chat(
-            [{"role": "system", "content": REFLECT},
-             {"role": "user", "content": json.dumps(data, ensure_ascii=False)}],
-            chat_id=chat_id, max_tokens=700, temperature=0.2,
-        )
-        failure = None if isinstance(raw, str) and raw.strip() else "no reply"
-    except Exception as exc:
-        failure = type(exc).__name__
-    if failure:
-        # The provider failed: keep these lines for a later try, not every pass.
-        log.warning("Dale's notebook call for %s failed (%s), next try in %d minutes",
-                    chat_id, failure, _failed(chat_id))
-        return
-    _RETRY.pop(chat_id, None)
-    items = parse_notes(raw)
-    if items is None:
-        # Moving on past these lines is cheaper than paying for them again.
-        log.warning("Dale's notebook reply for %s was not a notes list (%d chars), "
-                    "skipping those lines", chat_id, len(raw))
+    stuck = _STUCK.get(chat_id)
+    skip = bool(stuck and stuck[0] == cursor and stuck[1] >= _WINDOW_TRIES)
+    if skip:
+        log.warning("Dale's notebook got nothing it could keep from the same lines in %s "
+                    "%d times, skipping those lines", chat_id, stuck[1])
         items = []
-    async with rt.db.pool.acquire() as conn, conn.transaction():
-        # Recheck the source and the setting after the provider call. A wipe,
-        # migration or a newer pass in the meantime invalidates this batch.
-        saved = await conn.fetchval(f"""
-            INSERT INTO dale_state (chat_id,through_id)
-            SELECT c.chat_id,m.id FROM chat_config c JOIN messages m USING(chat_id)
-            WHERE c.chat_id=$1 AND {ACTIVE_SQL} AND m.id=$2
-            ON CONFLICT(chat_id) DO UPDATE SET through_id=excluded.through_id
-            WHERE dale_state.through_id IS NULL OR dale_state.through_id < excluded.through_id
-            RETURNING through_id
-        """, chat_id, turns[-1].id)
-        if not saved:
-            return
-        for source, kind, person, topic, detail, confidence, hours in validated(items, turns):
-            if kind == "resolved":
-                await conn.execute("""
-                    UPDATE dale_notes SET closed_at=now() WHERE chat_id=$1 AND subject=$2
-                    AND kind='followup' AND topic=$3 AND source_id < $4
-                """, chat_id, person, topic, source)
-                continue
-            await conn.execute("""
-                INSERT INTO dale_notes(chat_id,source_id,kind,subject,topic,detail,confidence,due_at)
-                SELECT chat_id,id,$3,$4,$5,$6,$7,created_at + $8::int * interval '1 hour'
-                FROM messages WHERE chat_id=$1 AND id=$2 AND NOT dale_rejected
-                AND (role='user' OR dale_mode IN ('answer','quip','followup'))
-                ON CONFLICT(chat_id,kind,subject,topic) DO UPDATE SET
-                    detail=excluded.detail, source_id=excluded.source_id, learned_at=now(),
-                    confidence=excluded.confidence, due_at=excluded.due_at, closed_at=NULL
-                WHERE dale_notes.source_id < excluded.source_id
-            """, chat_id, source, kind, person, topic, detail, confidence, hours)
-        # Keep the newest 150. A follow-up still waiting to be asked outranks
-        # every other kind, so ordinary churn never evicts it.
-        await conn.execute("""
-            DELETE FROM dale_notes WHERE id IN (
-                SELECT id FROM dale_notes WHERE chat_id=$1
-                ORDER BY (kind='followup' AND closed_at IS NULL
-                          AND due_at > now()-interval '3 days') IS TRUE DESC,
-                         learned_at DESC,id DESC OFFSET 150
+    else:
+        data = await notebook(rt.db, chat_id)
+        data["lines"] = lines
+        data["now"] = now.astimezone(rt.settings.tzinfo).isoformat(timespec="minutes")
+        try:
+            raw = await rt.openai.cheap_chat(
+                [{"role": "system", "content": REFLECT},
+                 {"role": "user", "content": json.dumps(data, ensure_ascii=False)}],
+                chat_id=chat_id, max_tokens=700, temperature=0.2,
             )
-        """, chat_id)
+            failure = None if isinstance(raw, str) and raw.strip() else "no reply"
+        except Exception as exc:
+            failure = type(exc).__name__
+        if failure:
+            # The provider failed: keep these lines for a later try, not every pass.
+            _tried(chat_id, cursor)
+            log.warning("Dale's notebook call for %s failed (%s), next try in %d minutes",
+                        chat_id, failure, _failed(chat_id))
+            return
+        items = parse_notes(raw)
+        if items is None:
+            # Moving on past these lines is cheaper than paying for them again.
+            log.warning("Dale's notebook reply for %s was not a notes list (%d chars), "
+                        "skipping those lines", chat_id, len(raw))
+            items = []
+    try:
+        async with rt.db.pool.acquire() as conn, conn.transaction():
+            # Recheck the source and the setting after the provider call. A wipe,
+            # migration or a newer pass in the meantime invalidates this batch.
+            saved = await conn.fetchval(f"""
+                INSERT INTO dale_state (chat_id,through_id)
+                SELECT c.chat_id,m.id FROM chat_config c JOIN messages m USING(chat_id)
+                WHERE c.chat_id=$1 AND {ACTIVE_SQL} AND m.id=$2
+                ON CONFLICT(chat_id) DO UPDATE SET through_id=excluded.through_id
+                WHERE dale_state.through_id IS NULL OR dale_state.through_id < excluded.through_id
+                RETURNING through_id
+            """, chat_id, turns[-1].id)
+            if not saved:
+                return
+            for source, kind, person, topic, detail, confidence, hours in validated(items, turns):
+                if kind == "resolved":
+                    await conn.execute("""
+                        UPDATE dale_notes SET closed_at=now() WHERE chat_id=$1 AND subject=$2
+                        AND kind='followup' AND topic=$3 AND source_id < $4
+                    """, chat_id, person, topic, source)
+                    continue
+                await conn.execute("""
+                    INSERT INTO dale_notes(chat_id,source_id,kind,subject,topic,detail,confidence,due_at)
+                    SELECT chat_id,id,$3,$4,$5,$6,$7,created_at + $8::int * interval '1 hour'
+                    FROM messages WHERE chat_id=$1 AND id=$2 AND NOT dale_rejected
+                    AND (role='user' OR dale_mode IN ('answer','quip','followup'))
+                    ON CONFLICT(chat_id,kind,subject,topic) DO UPDATE SET
+                        detail=excluded.detail, source_id=excluded.source_id, learned_at=now(),
+                        confidence=excluded.confidence, due_at=excluded.due_at, closed_at=NULL
+                    WHERE dale_notes.source_id < excluded.source_id
+                """, chat_id, source, kind, person, topic, detail, confidence, hours)
+            # Keep the newest 150. A follow-up still waiting to be asked outranks
+            # every other kind, so ordinary churn never evicts it.
+            await conn.execute("""
+                DELETE FROM dale_notes WHERE id IN (
+                    SELECT id FROM dale_notes WHERE chat_id=$1
+                    ORDER BY (kind='followup' AND closed_at IS NULL
+                              AND due_at > now()-interval '3 days') IS TRUE DESC,
+                             learned_at DESC,id DESC OFFSET 150
+                )
+            """, chat_id)
+    except Exception as exc:
+        # Nothing was saved and the lines are still unread: wait, as after a
+        # failed call, rather than pay for them again on every pass.
+        _tried(chat_id, cursor)
+        log.warning("Dale's notebook for %s could not be saved (%s), next try in %d minutes",
+                    chat_id, type(exc).__name__, _failed(chat_id))
+        return
+    _STUCK.pop(chat_id, None)
+    if not skip:
+        _RETRY.pop(chat_id, None)

@@ -58,11 +58,15 @@ is said to the bot: a DM, a reply to it, its name or @handle (not under the
 `reply` policy), or a chat set to `always`; never under `commands`, and never
 for a forwarded message. It comes before games, the `/shutup` gate and the bits,
 so a muted member still hears back. It matches whole phrases only
-(`ipedro/welfare.py`): a laughed-off line, quoted words and the kys bit's
-phrases ("kill myself", "neck myself") don't count, and those, like anything it
-misses, carry on as normal (the kys bit answers its phrases where `automod` is
-on). With memory on, both turns are recorded; banter stays out of a
-conversation where one was said in the last four messages.
+(`ipedro/welfare.py`): a laughed-off line, quoted words, someone else's words
+passed on ("my sister texted me, i want to die"), one said over something
+trivial in the same sentence ("i want to die, my build failed again") and the
+kys bit's phrases ("kill myself", "neck myself") don't count, and those, like
+anything it misses, carry on as normal. A message with a kys phrase anywhere
+gets the kys bit where `automod` is on, even when another part of it would have
+got the welfare reply ("i want to die. everyone tells me to kys"). With memory
+on, both turns are recorded; banter stays out of a conversation where one was
+said in the last four messages.
 
 ## Dale passing a message to another chat
 
@@ -105,9 +109,10 @@ with `banter` on, all to the low-cost model and all in `/cost` under that group.
 - **The notebook:** at most one call per group per five minutes, only in a
   group active in the last day and only for new messages (it waits for ten, or
   for the newest to be 15 minutes old). Each reads up to 32 messages of up to
-  420 characters and writes at most 700 tokens. A failed call waits 5, 10, 20,
-  40, then 60 minutes before the next try. Turned back on after a break, it
-  catches up 32 messages a call.
+  420 characters and writes at most 700 tokens. A failed call (or a save that
+  fails) waits 5, 10, 20, 40, then 60 minutes before the next try, and the same
+  messages failing four times in a row are skipped without another call. Turned
+  back on after a break, it catches up 32 messages a call.
 - **Chiming in:** one call (150 tokens out) per look, at most one look per group
   every two minutes and one per new message, only on a short statement and never
   within three minutes of his last message. A follow-up is a look too.

@@ -29,7 +29,8 @@ disables them. Banter only decides what he does with a group message nobody
 asked him about, after his canned bits (copypastas, GIFs, kys, thanks and
 credit lines, cat facts, reactions) have had their turn, and those fire
 exactly as they do with banter off. With banter on it stands in for the
-ambient chance of a reply; with banter off, an ambient chat keeps that plain
+reply the ambient chance would bring (the chance is still rolled, so the credit
+line lands as before); with banter off, an ambient chat keeps that plain
 chance. A follow-up is eligible only during 09:00–22:00 bot time, after a
 lull in a recently active group. There is a maximum of one follow-up per
 group per rolling day. /memory_wipe clears the notebook and feedback with

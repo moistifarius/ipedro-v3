@@ -37,8 +37,10 @@ MARKER = "schema/banter_opt_in"
 @pytest.fixture(autouse=True)
 def _no_backoff():
     social_memory._RETRY.clear()
+    social_memory._STUCK.clear()
     yield
     social_memory._RETRY.clear()
+    social_memory._STUCK.clear()
 
 
 class Counting:
@@ -386,6 +388,154 @@ def test_the_backoff_doubles_to_an_hour_and_is_per_chat(monkeypatch):
     assert social_memory._waiting(1) and not social_memory._waiting(2)
 
 
+async def _passes(rt, clock, hours):
+    """banter.run's pace: one notebook pass every five minutes."""
+    for _ in range(hours * 12):
+        clock[0] += 301
+        await social_memory.reflect(rt, CHAT)
+
+
+async def test_lines_that_never_get_a_reply_are_skipped_not_paid_for_every_hour(
+    room, monkeypatch, caplog,
+):
+    """A reply the client withholds or that comes back empty is None, the
+    same as a failed call. The same lines get it every time, so a retry that
+    never gives up pinned the notebook there for good, re-billed hourly."""
+    rt = room
+    await rt.chats.update_config(CHAT, banter_enabled=True)
+    clock = [1000.0]
+    monkeypatch.setattr(social_memory, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    first = await _talk(rt)
+    await social_memory.reflect(rt, CHAT)                       # a clean window
+    assert await _cursor(rt) == first[-1]
+    later = await _talk(rt, n=64, first=13)
+    windows = []
+
+    async def cheap_chat(messages, **kw):
+        lines = json.loads(messages[1]["content"])["lines"]
+        windows.append((lines[0][4], lines[-1][4]))
+        if any(line[4] == "Shelving project number 20" for line in lines):
+            return None                                        # never anything for these
+        return '{"notes":[]}'
+
+    rt.openai.cheap_chat.side_effect = cheap_chat
+    with caplog.at_level(logging.WARNING, logger="ipedro.social_memory"):
+        await _passes(rt, clock, 24)
+    stuck = ("Shelving project number 13", "Shelving project number 44")
+    assert windows == [stuck] * social_memory._WINDOW_TRIES + [
+        ("Shelving project number 45", "Shelving project number 76")]
+    assert await _cursor(rt) == later[-1]
+    assert not social_memory._RETRY and not social_memory._STUCK
+    said = [r.getMessage() for r in caplog.records if r.name == "ipedro.social_memory"]
+    assert said[-1] == (f"Dale's notebook got nothing it could keep from the same lines in "
+                        f"{CHAT} 4 times, skipping those lines")
+    assert not any("Shelving" in line for line in said)
+
+
+async def test_a_save_that_fails_backs_off_like_a_failed_call(room, monkeypatch, caplog):
+    """The reply came back but the notes could not be written (a full disk,
+    a read-only database). Nothing was saved, so the next pass paid for the
+    same lines again, every five minutes."""
+    rt = room
+    await rt.chats.update_config(CHAT, banter_enabled=True)
+    clock = [1000.0]
+    monkeypatch.setattr(social_memory, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    ids = await _talk(rt)
+    await rt.db.execute("""
+        CREATE FUNCTION refuse_notes() RETURNS trigger LANGUAGE plpgsql
+        AS $$ BEGIN RAISE EXCEPTION 'could not extend file'; END $$;
+        CREATE TRIGGER refuse_notes BEFORE INSERT ON dale_notes
+        FOR EACH ROW EXECUTE FUNCTION refuse_notes();
+    """)
+    rt.openai.cheap_chat.return_value = json.dumps({"notes": [
+        dict(source=2, kind="lore", topic="shelves", detail="Jo builds shelves", confidence=90)]})
+    with caplog.at_level(logging.WARNING, logger="ipedro.social_memory"):
+        await social_memory.reflect(rt, CHAT)                   # raised out of reflect
+        await _passes(rt, clock, 2)
+    # 0, 5, 15 and 35 minutes in, then the lines are skipped without a call.
+    assert rt.openai.cheap_chat.await_count == social_memory._WINDOW_TRIES
+    assert await _cursor(rt) == ids[-1]
+    assert not await rt.db.fetchval("SELECT count(*) FROM dale_notes")
+    said = [r.getMessage() for r in caplog.records if r.name == "ipedro.social_memory"]
+    assert said[:2] == [
+        f"Dale's notebook for {CHAT} could not be saved (RaiseError), next try in 5 minutes",
+        f"Dale's notebook for {CHAT} could not be saved (RaiseError), next try in 10 minutes",
+    ]
+
+
+async def test_a_note_postgres_cannot_store_is_dropped_not_the_whole_pass(room):
+    rt = room
+    await rt.chats.update_config(CHAT, banter_enabled=True)
+    ids = await _talk(rt)
+    rt.openai.cheap_chat.return_value = json.dumps({"notes": [
+        dict(source=2, kind="episode", topic="party", detail="Bob brought the cake \ud83c",
+             confidence=85),
+        dict(source=3, kind="lore", topic="shelves", detail="Jo builds shelves", confidence=90),
+    ]})
+    await social_memory.reflect(rt, CHAT)
+    assert await _cursor(rt) == ids[-1]
+    assert [r["detail"] for r in await rt.db.fetch("SELECT detail FROM dale_notes")] == [
+        "Jo builds shelves"]
+
+
+# ── /unlearn and /memory_wipe ────────────────────────────────────────────────
+
+async def test_unlearning_the_line_the_notebook_stopped_at_keeps_its_place_and_pacing(room):
+    """The cursor is often his own last line, which is what /unlearn deletes.
+    It used to take the whole dale_state row with it: the notebook re-read
+    (and paid for) lines it had read, and the cooldown after a telling-off,
+    the one-follow-up-a-day limit and the look limit all started over."""
+    rt = room
+    await rt.chats.update_config(CHAT, banter_enabled=True)
+    await _talk(rt, n=11)
+    line = await rt.memory.record_message(
+        chat_id=CHAT, role="assistant", message_id=50, dale_mode="quip",
+        content="yep, every photo here is Michael", do_embed=False)
+    await social_memory.reflect(rt, CHAT)
+    assert await _cursor(rt) == line
+    await rt.db.execute("UPDATE dale_state SET last_check=now(), last_post=now(), "
+                        "last_followup=now() WHERE chat_id=$1", CHAT)
+    before = await rt.db.fetchrow("SELECT * FROM dale_state WHERE chat_id=$1", CHAT)
+
+    async def judge(prompt, **kw):
+        return "1" if "the bot's own past messages" in prompt else "NONE"
+
+    rt.openai.cheap_completion = AsyncMock(side_effect=judge)
+    assert (await rt.memory.unlearn(CHAT, "every photo here is Michael"))["messages"] == 1
+    assert not await rt.db.fetchval("SELECT count(*) FROM messages WHERE id=$1", line)
+    assert await rt.db.fetchrow("SELECT * FROM dale_state WHERE chat_id=$1", CHAT) == before
+    await social_memory.reflect(rt, CHAT)                       # nothing new to read
+    assert rt.openai.cheap_chat.await_count == 1
+    await _talk(rt, n=10, first=60)
+    await social_memory.reflect(rt, CHAT)
+    lines = json.loads(rt.openai.cheap_chat.await_args.args[0][1]["content"])["lines"]
+    assert [line[4] for line in lines] == [f"Shelving project number {i}" for i in range(60, 70)]
+
+
+async def test_a_wipe_still_clears_the_notebook_s_place(room):
+    rt = room
+    await rt.chats.update_config(CHAT, banter_enabled=True)
+    await _talk(rt)
+    await social_memory.reflect(rt, CHAT)
+    assert await _cursor(rt)
+    await rt.memory.wipe_conversation(CHAT)
+    assert not await rt.db.fetchval("SELECT count(*) FROM dale_state")
+
+
+async def test_upgrading_drops_the_link_from_the_notebook_s_place_to_one_message(room):
+    db = room.db
+    await db.execute("ALTER TABLE dale_state ADD CONSTRAINT dale_state_through_id_fkey "
+                     "FOREIGN KEY (through_id) REFERENCES messages(id) ON DELETE CASCADE")
+    await apply_schema(db)
+    await apply_schema(db)
+    assert not await db.fetchval("""
+        SELECT count(*) FROM pg_constraint
+        WHERE conrelid = 'dale_state'::regclass AND contype = 'f'
+          AND conkey = ARRAY[(SELECT attnum FROM pg_attribute
+                              WHERE attrelid = 'dale_state'::regclass AND attname = 'through_id')]
+    """)
+
+
 # ── the notebook cap ─────────────────────────────────────────────────────────
 
 async def test_the_cap_never_evicts_a_follow_up_still_to_be_asked(room):
@@ -420,7 +570,14 @@ async def test_the_cap_never_evicts_a_follow_up_still_to_be_asked(room):
 @pytest.mark.parametrize("text, rejected", [
     ("shut up dale", True), ("bad bot lol", True), ("STFU", True), ("go away dale", True),
     ("so annoying", True), ("nobody asked, dale", True), ("Shutup", True),
+    ("shut up dale lol", True), ("you're so annoying", True), ("ur annoying dale", True),
+    ("dale is annoying", True), ("the bot is really annoying", True),
     ("lol good one", False), ("dale that's not a ramp", False),
+    # Delight, said rudely, and agreeing with his gripe.
+    ("shut up, that's hilarious \U0001F602", False), ("STFU \U0001F602\U0001F602 that's perfect", False),
+    ("omg shut up this is gold", False), ("lmao he's right, that traffic is so annoying", False),
+    ("nobody asked but honestly 10/10 dale", False), ("that traffic is so annoying", False),
+    ("shut up i'm crying", False), ("stfu \U0001F480\U0001F480", False),
     ("honestly I was going to say the shelf thing is annoying but then I realised it's "
      "actually a pretty good point about the brackets", False),
 ])
@@ -432,7 +589,8 @@ async def test_a_telling_off_marks_his_line_unwelcome_not_engaged(room):
     rt = room
     await rt.chats.update_config(CHAT, banter_enabled=True)
     lines = {}
-    for mid, reply in ((13, "shut up dale"), (15, "bad bot lol"), (17, "lol good one")):
+    for mid, reply in ((13, "shut up dale"), (15, "bad bot lol"), (17, "lol good one"),
+                       (19, "omg shut up this is gold")):
         await rt.memory.record_message(chat_id=CHAT, role="assistant", message_id=mid,
                                        content=f"Shelves are a front, line {mid}.",
                                        dale_mode="quip")
@@ -442,9 +600,9 @@ async def test_a_telling_off_marks_his_line_unwelcome_not_engaged(room):
             reply_to_message=SimpleNamespace(message_id=mid)))
     rows = {r["message_id"]: (r["dale_engaged"], r["dale_rejected"]) for r in await rt.db.fetch(
         "SELECT message_id,dale_engaged,dale_rejected FROM messages WHERE dale_mode IS NOT NULL")}
-    assert rows == {13: (True, True), 15: (True, True), 17: (True, False)}
+    assert rows == {13: (True, True), 15: (True, True), 17: (True, False), 19: (True, False)}
     told = (await social_memory.notebook(rt.db, CHAT))["recent reception (never repeat verbatim)"]
-    assert sorted(kind for kind, _ in told) == ["avoid", "avoid", "engaged"]
+    assert sorted(kind for kind, _ in told) == ["avoid", "avoid", "engaged", "engaged"]
     assert banter.cooldown(await social_memory.feedback(rt.db, CHAT)) == 360
 
 
@@ -504,6 +662,7 @@ def test_the_documented_banter_numbers_match_the_code():
                    "t.content[:420]", "max_tokens=700", "len(turns) < 10", "< 900",
                    "OFFSET 150"):
         assert needle in reflect, needle
+    assert social_memory._WINDOW_TRIES == 4
     assert "len(notes) >= 8" in inspect.getsource(social_memory.notebook)
     assert "items[:6]" in inspect.getsource(social_memory.validated)
     assert "[:240]" in inspect.getsource(social_memory.validated)
@@ -524,6 +683,7 @@ def test_the_documented_banter_numbers_match_the_code():
                    "420 characters and writes at most 700 tokens", "5, 10, 20, 40, then 60 minutes",
                    "one call (150 tokens out) per look, at most one look per group every two minutes",
                    "within three minutes of his last message",
+                   "the same messages failing four times in a row are skipped",
                    "one embedding request per 100 retained messages",
                    "one low-cost call per 240 messages (up to 240 lines of 320 characters in, "
                    "600 tokens out, one retry"):

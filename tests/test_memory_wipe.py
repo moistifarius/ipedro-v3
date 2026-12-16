@@ -63,7 +63,7 @@ async def test_wipe_clears_messages_summaries_embeddings_not_facts_by_default():
     counts = await store.wipe_conversation(chat_id=99)
 
     tables = {t for t, _ in db.deleted}
-    assert tables == {"messages", "summaries", "embeddings", "media_library"}
+    assert tables == {"messages", "summaries", "embeddings", "media_library", "dale_state"}
     assert "facts" not in tables                      # kept by default
     assert all(cid == 99 for _, cid in db.deleted)    # scoped to the chat
     assert counts == {"messages": 42, "summaries": 3, "embeddings": 40,

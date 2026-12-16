@@ -177,6 +177,9 @@ class MemoryStore:
                 results["messages"] = _count(await conn.execute(
                     "DELETE FROM messages WHERE chat_id = $1", chat_id,
                 ))
+                # How far Dale's notebook has read, and his pacing: a position
+                # in the messages just deleted, not a link to any one of them.
+                await conn.execute("DELETE FROM dale_state WHERE chat_id = $1", chat_id)
                 results["media_library"] = _count(await conn.execute(
                     "DELETE FROM media_library WHERE chat_id = $1", chat_id,
                 ))
