@@ -76,7 +76,7 @@ _AMONG_US_COPYPASTA = (
 # 'kys'-type triggers get a deflection, not a straight answer — reversal /
 # non-sequitur register, one picked at random. Never instructs self-harm.
 _KYS_RE = re.compile(
-    r"\bkys\b|\b(kill|neck)\s*(your|ur|yr)\s*self\b", re.IGNORECASE,
+    r"\bkys\b|\b(kill|neck)\s*(your|my|ur|yr)\s*self\b", re.IGNORECASE,
 )
 _KYS_LINES = (
     "no ❤️",

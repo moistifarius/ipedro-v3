@@ -20,10 +20,11 @@ from tests.test_context_builder import FakeStore, _msg, _settings
 from tests.test_reply_context import _bare, _from, _group_rt, _handler, _reply
 
 
-async def test_opinion_about_a_cat_sculpture_gets_the_actual_post(monkeypatch):
+async def test_opinion_about_a_sculpture_gets_the_actual_post(monkeypatch):
+    # Not a CAT sculpture: a named cat mention gets the owner's cat fact.
     rt, context = _group_rt(monkeypatch)
     rt.dale_social = True
-    msg = _reply("Dale, thoughts on the cat sculpture?", quoted=_bare(
+    msg = _reply("Dale, thoughts on the garden sculpture?", quoted=_bare(
         text="Carved from oak", from_user=_from(10, "Jo")))
     await _handler(rt)(msg)
     assert "Carved from oak" in context["recall_query"]
@@ -34,8 +35,9 @@ async def test_opinion_about_a_cat_sculpture_gets_the_actual_post(monkeypatch):
 
 
 async def test_distress_skips_even_a_pending_game(monkeypatch):
+    # Not "kill myself": that is the owner's kys bit, which answers it.
     rt, ctx = _group_rt(monkeypatch)
-    msg = _reply("Dale I want to kill myself", quoted=None)
+    msg = _reply("Dale I want to end my life", quoted=None)
     await _handler(rt)(msg)
     assert "safe" in msg.reply.await_args.args[0]
     assert not ctx

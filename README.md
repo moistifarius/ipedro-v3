@@ -19,7 +19,11 @@ A “bad bot” reply marks a line as unwelcome and requests deletion. Reactions
 
 Group admins can use /config or /chat_config banter off to pause interjections.
 Banter requires memory, automod, and mention or ambient policy. With ambient
-policy a zero probability disables it. A follow-up is eligible only during
+policy a zero probability disables it. Banter only decides what he does with a
+group message nobody asked him about, after his canned bits (copypastas, GIFs,
+kys, thanks and credit lines, cat facts, reactions) have had their turn, and
+those fire exactly as they do with banter off. With banter off, an ambient chat
+keeps its plain chance of a reply. A follow-up is eligible only during
 09:00–22:00 bot time, after a lull in a recently active group. There is a
 maximum of one follow-up per group per rolling day. /memory_wipe clears the
 notebook and feedback with the underlying turns. Turning off memory pauses

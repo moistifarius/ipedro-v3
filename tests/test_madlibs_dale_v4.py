@@ -2,8 +2,8 @@
 
 tests/test_madlibs.py drives the handler with a runtime that has no
 `dale_social`, i.e. the pre-Dale-v4 flow. In production Dale has
-`rt.dale_social = True`: a distress gate runs first, uninvited group messages
-return early to the banter path, and several canned bits are off in groups. The
+`rt.dale_social = True`: a distress gate runs first, and an uninvited group
+message that no bit answered goes to banter instead of the ambient roll. The
 game's two hooks (the ANSWER intercept and the ASK intercept) must still work
 there, and for a companion bot, and in a private chat.
 """
