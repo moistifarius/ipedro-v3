@@ -260,3 +260,28 @@ async def test_history_import_rechecks_memory_and_wipe(group, monkeypatch):
     monkeypatch.setattr(history, "vectors", wipe)
     await history.index_batch(rt.db, rt.openai, chat, before)
     assert not await rt.db.fetchval("SELECT count(*) FROM embeddings")
+
+
+def test_history_accepts_one_complete_notebook_only():
+    from scripts.seed_dale_history import parse_notes
+    assert parse_notes('Result:\n```json\n{"notes":[]}\n```\nDone.') == []
+    for bad in (None, "", "{}", '{"notes":1}', '{"notes":[]', '{"notes":[]} {"notes":[]}'):
+        assert parse_notes(bad) is None
+
+
+async def test_history_recovers_format_and_keeps_failed_batch_pending(group, monkeypatch):
+    from scripts import seed_dale_history as history
+    rt, chat = group, -7654
+    await rt.memory.record_message(chat_id=chat, message_id=1, role="user", user_id=20,
+                                   content="oak desk", do_embed=False)
+    before = datetime.now(timezone.utc)
+    monkeypatch.setattr(history.asyncio, "sleep", AsyncMock())
+    ai = rt.openai.cheap_chat
+    ai.side_effect = [None, 'invalid', 'invalid', 'Result: {"notes":[]}']
+    with pytest.raises(history.NotebookFormatError):
+        await history.seed_batch(rt.db, rt.openai, chat, before)
+    assert ai.await_count == 2
+    assert not await rt.db.fetchval("SELECT count(*) FROM kv_store WHERE key LIKE 'dale_history_through/%'")
+    assert await history.seed_batch(rt.db, rt.openai, chat, before) == 1
+    assert ai.await_count == 4
+    assert await history.seed_batch(rt.db, rt.openai, chat, before) == 0

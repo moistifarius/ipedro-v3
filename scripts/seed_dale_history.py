@@ -119,17 +119,39 @@ async def read_batch(db, chat, before, cursor):
     return turns
 
 
+class NotebookFormatError(ValueError):
+    """A batch that must stay pending until a valid reply is received."""
+
+
+def parse_notes(raw):
+    # Some replies include a heading or trailing commentary outside the JSON.
+    # Accept only one complete object, never fragments or ambiguous objects.
+    if not isinstance(raw, str):
+        return None
+    obj = decode(raw[raw.find("{"):raw.rfind("}") + 1])
+    items = obj.get("notes")
+    return items if isinstance(items, list) else None
+
+
 async def extract(ai, chat, turns, corrections):
     speakers = {"assistant": "[Dale]", "context": "[other bot output]"}
     lines = [[i, str(t.created_at.date()), speakers.get(t.role, "member " + (t.author_name or "?")),
               t.content[:320]] for i, t in enumerate(turns, 1)]
     payload = json.dumps(dict(corrections=corrections, lines=lines), ensure_ascii=False)
-    raw = await ai.cheap_chat([{"role": "system", "content": PROMPT},
-                               {"role": "user", "content": payload}],
-                              chat_id=chat, temperature=.1, max_tokens=600)
-    items = decode(raw).get("notes")
-    if not isinstance(items, list):
-        raise ValueError("Invalid notebook response, retry from checkpoint")
+    for attempt in range(2):
+        instruction = PROMPT
+        if attempt:
+            await asyncio.sleep(1)
+            instruction += ('\nYour entire reply must be one JSON object with a "notes" array.'
+                            ' No preface, code fences or explanation. An empty array is fine.')
+        raw = await ai.cheap_chat([{"role": "system", "content": instruction},
+                                   {"role": "user", "content": payload}],
+                                  chat_id=chat, temperature=.1, max_tokens=600)
+        items = parse_notes(raw)
+        if items is not None:
+            break
+    else:
+        raise NotebookFormatError("Invalid notebook response, retry from checkpoint")
     return [note for note in validated(items, turns)
             if note[1] in {"episode", "relationship", "lore", "opinion", "interest"}
             and note[5] >= 80][:2]
@@ -207,9 +229,13 @@ async def run(before, apply):
                     total += n
                     print(batch.__name__, total, flush=True)
                     await asyncio.sleep(.25)
-        async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(process(index_batch))
-            tasks.create_task(process(seed_batch))
+        # Let independent work finish. A malformed notebook response must
+        # not cancel a leased embedding request (or vice versa).
+        outcomes = await asyncio.gather(process(index_batch), process(seed_batch),
+                                        return_exceptions=True)
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                raise outcome
     finally:
         await db.close()
 
@@ -225,5 +251,8 @@ if __name__ == "__main__":
     except Exception as exc:
         # Provider and DB errors can contain chat text. Log types only.
         for error in getattr(exc, "exceptions", [exc]):
-            print(f"Import stopped: {type(error).__name__}", flush=True)
+            import traceback
+            frame = traceback.extract_tb(error.__traceback__)[-1]
+            print(f"Import stopped: {type(error).__name__} in {frame.name} at line {frame.lineno}",
+                  flush=True)
         raise SystemExit(1) from None
