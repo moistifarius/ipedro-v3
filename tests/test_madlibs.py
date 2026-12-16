@@ -1443,8 +1443,11 @@ async def test_a_theme_about_cats_starts_a_game_not_a_cat_fact(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_cat_mention_with_no_ask_is_still_a_cat_fact(monkeypatch):
+    # Merge note: on feature/dale-v4 the cat bit is skipped for a message that
+    # names him or replies to him ("dale i love my cat" now gets an ordinary
+    # model reply, not a cat fact), so the unnamed line is what is pinned here.
     rt, room = _chat_rt(monkeypatch, reply="a cat fact"), Room()
-    await _chat_handler(rt)(room.say("dale i love my cat"))
+    await _chat_handler(rt)(room.say("i love my cat"))
     assert not madlibs._GAMES
     assert rt.openai.cheap_completion.await_args.args[0] == prompts.CAT_FACT_PROMPT
 

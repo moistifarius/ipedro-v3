@@ -121,6 +121,7 @@ _SWITCHES = {
     "fortune": "fortune_enabled",
     "voice": "voice_transcribe",
     "memory": "memory_enabled",
+    "banter": "banter_enabled", "confessions": "confessions_enabled",
     "ether": "ether_enabled",
     "ducknames": "duck_names_public", "duck_names": "duck_names_public",
     "duck_names_public": "duck_names_public",
@@ -247,6 +248,8 @@ def build_router(rt: Runtime) -> Router:
                 f"Fortune enabled: {cfg.fortune_enabled}\n"
                 f"Voice transcribe: {cfg.voice_transcribe}\n"
                 f"Memory enabled: {cfg.memory_enabled}\n"
+                f"Banter: {getattr(cfg, 'banter_enabled', True)}\n"
+                f"Receive confessions: {getattr(cfg, 'confessions_enabled', False)}\n"
                 f"Ether enabled: {cfg.ether_enabled}\n"
                 f"Duck names public: {cfg.duck_names_public}\n"
                 f"Monthly recap: {cfg.monthly_recap_enabled}\n"
@@ -265,6 +268,8 @@ def build_router(rt: Runtime) -> Router:
                 "  fortune    on|off\n"
                 "  voice      on|off\n"
                 "  memory     on|off\n"
+                "  banter     on|off — Dale may jump in or follow up (needs memory + automod)\n"
+                "  confessions on|off — receive anonymous posts from other chats\n"
                 "  ether      on|off\n"
                 "  ducknames  on|off — share this chat's named ducks in /ducknames\n"
                 "  automod    on|off — copypasta/meme canned responses\n"

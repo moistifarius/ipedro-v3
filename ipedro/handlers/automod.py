@@ -11,9 +11,15 @@ It is consulted before the normal AI reply.
 from __future__ import annotations
 
 import random
+import re
 
 from ipedro.automod_types import DaleGif, MediaResponse
 from ipedro.handlers.automod_bits import _AUTOMOD_TRIGGERS, _KYS_LINES, _KYS_RE
+
+DISTRESS = re.compile(
+    r"\b(?:(?:kill|neck|hurt|harm|hang|cut)\s*my\s*self|end my life|want to die|"
+    r"suicid\w*|self[ -]?harm|end it all|kms)\b", re.I,
+)
 
 __all__ = [
     "DaleGif", "MediaResponse", "_AUTOMOD_TRIGGERS", "_automod_response",
@@ -30,7 +36,7 @@ def _automod_response(
     ``dale_gifs=False`` passes over the Dale GIF rows — a bot that isn't
     Dale has no GIFs of itself to send — and keeps scanning, so a later
     row that also matches still gets its turn."""
-    if not text:
+    if not text or DISTRESS.search(text):
         return None
     r = rng or random
     for pattern, response in _AUTOMOD_TRIGGERS:
@@ -50,6 +56,6 @@ def _kys_response(text: str | None, rng: random.Random | None = None) -> str | N
     anyone, however it was said: to the room or straight at the bot, in a
     DM, anywhere in a long message. The caller asks this first, as the table
     always did ("kys stays first")."""
-    if not text or not _KYS_RE.search(text):
+    if not text or DISTRESS.search(text) or not _KYS_RE.search(text):
         return None
     return (rng or random).choice(_KYS_LINES)

@@ -106,7 +106,7 @@ async def require_admin(message: Message, admin_ids: Iterable[int]) -> bool:
         if ctx.chat_type != "private":
             log.warning(
                 "Refused admin command %r from user %s in chat %s (%s)",
-                message.text, ctx.user_id, message.chat.id if message.chat else "?",
+                (message.text or "").split()[:1], ctx.user_id, getattr(message.chat, "id", None),
                 ctx.chat_type,
             )
             return False
@@ -130,7 +130,7 @@ async def require_owner(message: Message, owner_id: int) -> bool:
         if ctx.chat_type != "private":
             log.warning(
                 "Refused owner-only command %r from user %s in chat %s (%s)",
-                message.text, ctx.user_id, message.chat.id if message.chat else "?",
+                (message.text or "").split()[:1], ctx.user_id, getattr(message.chat, "id", None),
                 ctx.chat_type,
             )
             return False

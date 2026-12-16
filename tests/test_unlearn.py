@@ -94,7 +94,7 @@ class _FakeAI:
             return "- the group argues about propane\n- Michael likes IPA"
         return "NONE"
 
-    async def embed(self, text):
+    async def embed(self, text, *, chat_id=None):
         return None
 
 

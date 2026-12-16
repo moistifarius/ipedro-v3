@@ -22,6 +22,7 @@ import os
 import signal
 import sys
 import time
+from pathlib import Path
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -248,6 +249,7 @@ async def run() -> None:
         while not stop.is_set():
             try:
                 await sup.tick()
+                Path("/tmp/ipedro-supervisor").touch()
             except Exception:
                 log.exception("supervisor tick failed")
             try:

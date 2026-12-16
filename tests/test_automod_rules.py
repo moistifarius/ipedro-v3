@@ -26,7 +26,7 @@ from ipedro.handlers.automod_bits import _AUTOMOD_TRIGGERS, _KYS_LINES, _KYS_RE
 
 def test_kys_gets_a_deflection_and_wins_priority():
     for t in ("kys", "kill yourself", "just neck yourself",
-              "i want to kill myself", "killurself", "kill ur self"):
+              "killurself", "kill ur self"):
         assert _automod_response(t, random.Random(0)) in _KYS_LINES, t
     # kys intercepts first — a joke trigger in the same message can't win
     assert _automod_response("kys you gay loser", random.Random(0)) in _KYS_LINES
@@ -37,18 +37,11 @@ def test_kys_gets_a_deflection_and_wins_priority():
     assert _automod_response("that joke killed me lol") not in _KYS_LINES
 
 
-def test_the_kys_pattern_is_exactly_what_it_was():
-    """The owner's bit, restored to the character: 'kill myself' is in it
-    (an audit pass took it out and the owner put it back)."""
-    assert _KYS_RE.pattern == (
-        r"\bkys\b|\b(kill|neck)\s*(your|my|ur|yr)\s*self\b"
-    )
-    assert _KYS_LINES == (
-        "no ❤️", "no u", "counteroffer: no", "skill issue",
-        "have you tried logging off instead",
-    )
-    for t in ("i want to kill myself", "gonna neck myself", "kill my self"):
-        assert _automod_response(t, random.Random(0)) in _KYS_LINES, t
+def test_distress_never_gets_the_bit_even_with_another_trigger():
+    from ipedro.handlers.automod import _kys_response
+    for t in ("i want to kill myself", "gonna neck myself", "kill my self", "kys I want to die", "linux self harm"):
+        assert _automod_response(t) is None
+        assert _kys_response(t) is None
 
 
 def test_the_kys_bit_alone_answers_anyone_anywhere_in_the_message():
@@ -192,7 +185,6 @@ def test_only_the_start_of_a_long_message_is_scanned():
 @pytest.mark.parametrize("text", [
     pytest.param("dale kys", id="named"),
     pytest.param("kill yourself dale", id="named-2"),
-    pytest.param("i want to kill myself", id="kill-myself"),
     pytest.param(("blah " * 200) + "kys", id="past-the-scan-cap"),
 ])
 async def test_the_kys_bit_answers_whoever_it_is_aimed_at(monkeypatch, text):

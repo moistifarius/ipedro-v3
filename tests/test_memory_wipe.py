@@ -23,6 +23,8 @@ class _FakeDB:
         self.deleted: list[tuple[str, int]] = []  # (table, chat_id)
 
     async def execute(self, query: str, *args) -> str:
+        if query.startswith("SELECT id FROM messages"):
+            return "SELECT 0"
         # Extract the table name from "DELETE FROM <table> WHERE ...".
         table = query.split("FROM", 1)[1].split()[0]
         chat_id = args[0]

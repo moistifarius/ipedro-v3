@@ -108,6 +108,10 @@ def forget_state() -> None:
     _tags_cache = None
 
 
+def serious(text: str) -> bool:
+    return bool(_SERIOUS.search(text))
+
+
 def moment_ok(text: str) -> bool:
     """Is this message one a reaction GIF could land on? Short, a statement
     rather than a question, no link, and nothing that reads as serious."""

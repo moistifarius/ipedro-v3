@@ -277,8 +277,8 @@ COMMANDS: tuple[Command, ...] = (
 
     # ── Anonymous (DM only) ──────────────────────────────────────────────
     Command("confess",      "dm", "/confess",
-            "/confess <text>",
-            "Submit an anonymous confession (DM only)."),
+            "/confess send <text>",
+            "Queue a post for a random opted-in group (DM only)."),
 
     # ── Moderation ───────────────────────────────────────────────────────
     Command("shutup",       "mod", "/shutup",

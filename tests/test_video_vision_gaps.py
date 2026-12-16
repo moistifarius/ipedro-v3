@@ -250,7 +250,7 @@ async def test_the_message_and_the_one_it_replies_to_both_follow_the_chats_voice
     assert [c.args[1] for c in calls] == [msg, replied]
     own, quoted = [c.kwargs for c in calls]
     assert own["transcribe"] is voice and "watch" not in own
-    assert quoted == {"transcribe": voice, "watch": False, "typing": False}
+    assert quoted == {"transcribe": voice, "watch": False, "typing": False, "cache": True}
 
 
 @pytest.mark.asyncio

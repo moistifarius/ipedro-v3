@@ -161,6 +161,78 @@ _HEALTH_TOOL: dict[str, Any] = {
 }
 
 
+LOOKUP_TOOL_NAME = "look_up_user_id"
+
+_LOOKUP_TOOL: dict[str, Any] = {
+    "name": LOOKUP_TOOL_NAME,
+    "description": (
+        "Find the Telegram user id of someone who has talked in this chat, "
+        "by their name or @username. Only your owner may ask for this: when "
+        "they ask \"what's Luke's user id\", call it and tell them the id. "
+        "If the tool says the asker isn't allowed, just say you can't give "
+        "that out. Not for anything else."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "name": {
+                "type": "string",
+                "description": "Part of their name, or their @username.",
+            },
+        },
+        "required": ["name"],
+        "additionalProperties": False,
+    },
+}
+
+_LOOKUP_ROWS = 6
+
+
+def _like(term: str) -> str:
+    esc = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{esc}%"
+
+
+async def _look_up_user_id(
+    rt, chat_id: int, owner_dm: bool, speaker_id: int | None, args: dict,
+) -> tuple[str, bool]:
+    """The speaker is checked here, at call time, so the tool can be offered
+    to every chat alike (a set that varied with the speaker would rebuild a
+    group's prompt cache each time someone else talked)."""
+    if speaker_id is None or speaker_id != rt.settings.owner_id:
+        return "Only your owner can ask for that. Don't give any ids.", True
+    term = str(args.get("name") or "").strip().lstrip("@").strip()
+    if not term:
+        return "Ask who: pass part of a name or an @username.", True
+    pat = _like(term)
+    scope = "" if owner_dm else (
+        "AND u.user_id IN (SELECT user_id FROM messages "
+        "WHERE chat_id = $2 AND user_id IS NOT NULL) "
+    )
+    sql = (
+        "SELECT u.user_id, u.username, u.first_name, u.last_name "
+        "FROM users u WHERE NOT u.is_bot "
+        "AND (u.first_name ILIKE $1 OR u.last_name ILIKE $1 "
+        "OR u.username ILIKE $1 "
+        "OR CONCAT_WS(' ', u.first_name, u.last_name) ILIKE $1) "
+        + scope
+        + f"ORDER BY u.last_seen DESC LIMIT {_LOOKUP_ROWS}"
+    )
+    rows = await rt.db.fetch(sql, pat, *(() if owner_dm else (chat_id,)))
+    if not rows:
+        where = "any chat" if owner_dm else "this chat"
+        return f"Nobody named like {term!r} has talked in {where}.", False
+    lines = []
+    for r in rows:
+        name = " ".join(p for p in (r["first_name"], r["last_name"]) if p) or "(no name)"
+        handle = f" (@{r['username']})" if r["username"] else ""
+        lines.append(f"{r['user_id']} — {name}{handle}")
+    return (
+        "Matches, most recently active first:\n" + "\n".join(lines)
+        + "\n" + _DATA_NOT_INSTRUCTIONS
+    ), False
+
+
 def is_owner_dm(chat_id: int, chat_type: str, owner_id: int) -> bool:
     """A Telegram private chat's id IS the other person's user id, so the
     owner's DM is identified by the chat alone — no need to look at who
@@ -168,7 +240,9 @@ def is_owner_dm(chat_id: int, chat_type: str, owner_id: int) -> bool:
     return chat_type == "private" and chat_id == owner_id
 
 
-def tools_for(*, owner_dm: bool, relay_on: bool = False) -> list[dict[str, Any]]:
+def tools_for(
+    *, owner_dm: bool, relay_on: bool = False, lookup_on: bool = False,
+) -> list[dict[str, Any]]:
     """The tool definitions to offer. Deterministic per chat: same inputs
     always produce byte-identical output, which caching depends on.
     `relay_on` appends pass_it_along; without it the list is exactly what
@@ -182,12 +256,18 @@ def tools_for(*, owner_dm: bool, relay_on: bool = False) -> list[dict[str, Any]]
         tools = [_records_tool(cross_chat=False, relay_on=relay_on)]
     if relay_on:
         tools.append(relay.tool())
+    if lookup_on:
+        tools.append(_LOOKUP_TOOL)
     return tools
 
 
-def tool_names(*, owner_dm: bool, relay_on: bool = False) -> frozenset[str]:
+def tool_names(
+    *, owner_dm: bool, relay_on: bool = False, lookup_on: bool = False,
+) -> frozenset[str]:
     return frozenset(
-        t["name"] for t in tools_for(owner_dm=owner_dm, relay_on=relay_on)
+        t["name"] for t in tools_for(
+            owner_dm=owner_dm, relay_on=relay_on, lookup_on=lookup_on,
+        )
     )
 
 
@@ -297,6 +377,7 @@ def _check_health(args: dict) -> str:
 async def run_tool(
     rt, *, chat_id: int, owner_dm: bool, name: str, args: dict,
     asker: relay.Asker | None = None,
+    speaker_id: int | None = None, lookup_on: bool = False,
 ) -> tuple[str, bool]:
     """Execute one tool call. Returns (result_text, is_error).
 
@@ -304,9 +385,15 @@ async def run_tool(
     names an owner-only tool in a group gets an error, not the data.
     `asker` is who is speaking, built by the handler; it is also what says
     the relay was offered at all."""
-    if name not in tool_names(owner_dm=owner_dm, relay_on=asker is not None):
+    if name not in tool_names(
+        owner_dm=owner_dm, relay_on=asker is not None, lookup_on=lookup_on,
+    ):
         return f"No tool called {name!r} here.", True
     try:
+        if name == LOOKUP_TOOL_NAME:
+            return await _look_up_user_id(
+                rt, chat_id, owner_dm, speaker_id, args or {},
+            )
         if name == relay.TOOL_NAME:
             return await relay.pass_it_along(rt, asker, args or {})
         if name == "check_my_records":

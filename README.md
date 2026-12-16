@@ -1,12 +1,29 @@
-# iPedro V2
+# iPedro V4
 
 A configurable, memory-aware Telegram bot.
 
-iPedro V2 is a clean rewrite of the original iPedro: it talks via Claude
+iPedro talks via Claude
 (Anthropic) for text completions and the OpenAI SDK for everything else
 (embeddings, images, audio), keeps durable per-chat conversation memory in
 Postgres (with pgvector for semantic recall), preserves every previous
 command, and ships in a Docker container that runs comfortably on Unraid.
+
+## Talking to Dale
+
+Reply to a message or photo and ask “Dale, what do you think?” Dale gets
+the speaker, the original post, and relevant group history. In groups with
+memory on he builds a separate notebook of experiences, changing opinions,
+predictions, interests and relationships. Notes point to their source turn.
+A “bad bot” reply marks a line as unwelcome and requests deletion. Reactions
+(where Telegram supplies them), replies and repeated lines shape future choices.
+
+Group admins can use /config or /chat_config banter off to pause interjections.
+Banter requires memory, automod, and mention or ambient policy. With ambient
+policy a zero probability disables it. A follow-up is eligible only during
+09:00–22:00 bot time, after a lull in a recently active group. There is a
+maximum of one follow-up per group per rolling day. /memory_wipe clears the
+notebook and feedback with the underlying turns. Turning off memory pauses
+recall and learning and leaves previous history in place.
 
 ## Highlights
 
@@ -75,8 +92,7 @@ cd docker && docker compose --env-file ../.env up -d --build   # keep the flag
 
 ## Commands
 
-Full reference in [`docs/COMMANDS.md`](docs/COMMANDS.md). `/help` in any
-chat lists everything; bot admins get an extra admin section appended in
+Full reference in [`docs/COMMANDS.md`](docs/COMMANDS.md). `/commands` lists the full command reference; bot admins get an extra admin section appended in
 a second message.
 
 ### Public
@@ -111,7 +127,7 @@ a second message.
 | `/birthday MM-DD`, `/anniversary <name> MM-DD-YYYY`, `/dates` | Track / list chat dates |
 | `/poll Q \| A \| B \| …` | Create a poll. Reply to a message, or send a screenshot or `.txt` with `/poll` (or say "make a poll from this"), and the bot drafts one from it. Say the kind (`quiz`, `public`, "pick all that apply", "closes in 10 minutes"), or leave out what it's about and he asks |
 | `/madlibs [theme]` | Play Mad Libs: he asks for words one at a time (reply to his question; anyone can answer), then reads out the story with your words in bold. `/madlibs stop` ends it; or say "let's play mad libs" |
-| `/confess <text>` | Anonymous confession (DM only, not admin-only) |
+| `/confess send <text>` | Queue an unsigned post from DM for a random opted-in group. Receiving requires /chat_config confessions on. |
 
 ### Mod (chat admin or bot admin)
 
@@ -197,8 +213,7 @@ pytest
 ```
 
 Tests cover admin auth, chat policy, duckhunt scoring, context building,
-token counting, persona resolution, and the OpenAI client wrapper. None of
-them hit Postgres, Telegram, or OpenAI for real.
+token counting, persona resolution, and the OpenAI client wrapper. Set IPEDRO_TEST_DSN to a disposable pgvector database to run the isolated Postgres tests. Telegram and AI providers are mocked.
 
 ## Security
 

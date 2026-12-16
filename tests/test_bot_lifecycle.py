@@ -51,6 +51,7 @@ def harness(monkeypatch):
     session = SimpleNamespace(close=AsyncMock())
     rt = SimpleNamespace(bot=SimpleNamespace(session=session),
                          db=SimpleNamespace(close=AsyncMock()),
+                         memory=SimpleNamespace(run_indexer=idle), dale_social=False,
                          openai=SimpleNamespace())
 
     async def build_runtime(settings):

@@ -44,8 +44,8 @@ async def _maybe_surface_confession(bot: Bot, db: Database) -> None:
     # the submitter's own) was never what "surface in a chat" meant, and
     # marking it surfaced meant it never reached a group either.
     chats = await db.fetch(
-        "SELECT chat_id FROM chats "
-        "WHERE last_seen >= NOW() - INTERVAL '14 days' "
+        "SELECT chat_id FROM chats JOIN chat_config USING (chat_id) "
+        "WHERE confessions_enabled AND last_seen >= NOW() - INTERVAL '14 days' "
         "  AND type IN ('group', 'supergroup')"
     )
     if not chats:
