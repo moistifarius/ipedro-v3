@@ -1029,23 +1029,28 @@ def build_router(rt: Runtime) -> Router:
                 except Exception:
                     pass
             return
-        parts = (msg.text or "").split(None, 1)
-        if len(parts) < 2:
+        parts = (msg.text or "").split(None, 2)
+        if len(parts) < 3 or parts[1].lower() != "send":
             await msg.reply(
-                "Usage: /confess <your anonymous text>",
+                "Your message may appear in a random active group that opted in. "
+                "Your name stays off the post. To submit up to 1,000 characters, "
+                "use /confess send <text>.",
                 disable_notification=True,
             )
             return
-        body = parts[1].strip()[:1000]
+        body = parts[2].strip()
+        if len(body) > 1000:
+            await msg.reply("Please shorten the confession to 1,000 characters.")
+            return
         if not body:
             return
         cid = await rt.db.fetchval(
             "INSERT INTO confessions (submitted_by, text) "
             "VALUES ($1, $2) RETURNING id",
-            msg.from_user.id if msg.from_user else None, body,
+            None, body,
         )
         await msg.reply(
-            f"📩 Stored anonymously (#{cid}). I might surface it. Or might not.",
+            f"📩 Queued (#{cid}) for a random opted-in group. Your name stays off the post.",
             disable_notification=True,
         )
 
@@ -1201,6 +1206,8 @@ def build_router(rt: Runtime) -> Router:
             "fortune": ("fortune_enabled", not cfg.fortune_enabled),
             "voice": ("voice_transcribe", not cfg.voice_transcribe),
             "memory": ("memory_enabled", not cfg.memory_enabled),
+            "banter": ("banter_enabled", not getattr(cfg, "banter_enabled", True)),
+            "confessions": ("confessions_enabled", not getattr(cfg, "confessions_enabled", False)),
             "ether": ("ether_enabled", not cfg.ether_enabled),
             "ducknames": ("duck_names_public", not cfg.duck_names_public),
             "monthlyrecap": ("monthly_recap_enabled", not cfg.monthly_recap_enabled),
@@ -1397,6 +1404,10 @@ def _config_keyboard(cfg, *, target_chat_id: int) -> InlineKeyboardMarkup:
               "automod"),
             b(f"👁 Sees pictures: {on if cfg.vision_enabled else off}",
               "vision"),
+        ],
+        [
+            b(f"Banter: {on if getattr(cfg, 'banter_enabled', True) else off}", "banter"),
+            b(f"Receive confessions: {on if getattr(cfg, 'confessions_enabled', False) else off}", "confessions"),
         ],
         [
             b("commands", "policy:commands"),

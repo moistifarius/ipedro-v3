@@ -1,12 +1,60 @@
-# iPedro V2
+# iPedro V4
 
 A configurable, memory-aware Telegram bot.
 
-iPedro V2 is a clean rewrite of the original iPedro: it talks via Claude
+iPedro talks via Claude
 (Anthropic) for text completions and the OpenAI SDK for everything else
 (embeddings, images, audio), keeps durable per-chat conversation memory in
 Postgres (with pgvector for semantic recall), preserves every previous
 command, and ships in a Docker container that runs comfortably on Unraid.
+
+## Talking to Dale
+
+Reply to a message or photo and ask “Dale, what do you think?” Dale gets
+the speaker, the original post, and relevant group history. In groups with
+memory on he builds a separate notebook of experiences, changing opinions,
+predictions, interests and relationships. Notes point to their source turn.
+A “bad bot” reply marks a line as unwelcome and requests deletion. Reactions
+(where Telegram supplies them), replies and repeated lines shape future choices.
+
+Group admins can use /config or /chat_config banter off to pause interjections.
+Banter requires memory, automod, and mention or ambient policy. With ambient
+policy a zero probability disables it. A follow-up is eligible only during
+09:00–22:00 bot time, after a lull in a recently active group. There is a
+maximum of one follow-up per group per rolling day. /memory_wipe clears the
+notebook and feedback with the underlying turns. Turning off memory pauses
+recall and learning and leaves previous history in place.
+
+### Searching group history
+
+Try “Dale, what's the earliest thing you remember?” or “What was my first
+message?” Dale checks saved messages in date order for these questions.
+He can only verify what the bot retained, including older messages imported
+into the group. The earliest saved message may be later than the group's start.
+
+With the Claude tool loop enabled, ask “Who first mentioned the walnut desk?”,
+“What did Sam say about it in June?” or “Have you changed your mind about
+walnut?” Dale can compare dated replies and read the conversation around a
+match. Give him an @handle if two people have the same first name. Each
+search stays within the current group, requires memory on, and excludes
+the question itself. The search tool cannot relay results to another chat.
+
+### Importing a pre-V4 group archive
+
+V4 follows new messages automatically. For a one-time import of older history,
+run `python -m scripts.seed_dale_history --before <ISO-timestamp-with-timezone>`
+in the primary bot environment. Use the original upgrade time as the cutoff.
+The preview prints aggregate counts and makes no AI calls. Use `--apply` only
+when the group history may be processed by the configured embedding and
+low-cost chat providers. Their normal usage charges apply.
+
+The importer fills missing search vectors and extracts selected, source-linked
+memories. It skips DMs, commands-only chats, memory-disabled groups, rejected
+turns and synthetic entries without Telegram message IDs. Legacy bot output
+needs a matching AI reply record to become one of Dale's opinions. Old plans
+cannot schedule follow-ups. The import has no Telegram sender. It checkpoints
+per group independently of live conversation, so a rerun with the same cutoff
+can resume without repeating completed batches.
 
 ## Highlights
 
@@ -75,8 +123,7 @@ cd docker && docker compose --env-file ../.env up -d --build   # keep the flag
 
 ## Commands
 
-Full reference in [`docs/COMMANDS.md`](docs/COMMANDS.md). `/help` in any
-chat lists everything; bot admins get an extra admin section appended in
+Full reference in [`docs/COMMANDS.md`](docs/COMMANDS.md). `/commands` lists the full command reference; bot admins get an extra admin section appended in
 a second message.
 
 ### Public
@@ -110,7 +157,7 @@ a second message.
 | `/remind <duration> <text>` | Schedule a future reminder (e.g. `1h30m`) |
 | `/birthday MM-DD`, `/anniversary <name> MM-DD-YYYY`, `/dates` | Track / list chat dates |
 | `/poll Q \| A \| B \| …` | Create a poll. Reply to a message, or send a screenshot or `.txt` with `/poll` (or say "make a poll from this"), and the bot drafts one from it. Say the kind (`quiz`, `public`, "pick all that apply", "closes in 10 minutes"), or leave out what it's about and he asks |
-| `/confess <text>` | Anonymous confession (DM only, not admin-only) |
+| `/confess send <text>` | Queue an unsigned post from DM for a random opted-in group. Receiving requires /chat_config confessions on. |
 
 ### Mod (chat admin or bot admin)
 
@@ -196,8 +243,7 @@ pytest
 ```
 
 Tests cover admin auth, chat policy, duckhunt scoring, context building,
-token counting, persona resolution, and the OpenAI client wrapper. None of
-them hit Postgres, Telegram, or OpenAI for real.
+token counting, persona resolution, and the OpenAI client wrapper. Set IPEDRO_TEST_DSN to a disposable pgvector database to run the isolated Postgres tests. Telegram and AI providers are mocked.
 
 ## Security
 

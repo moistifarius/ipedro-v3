@@ -52,7 +52,7 @@ def test_every_setting_is_listed():
 def test_nothing_listed_is_a_setting_that_does_not_exist():
     """A typo'd key is ignored (extra='ignore'), so it would silently do nothing."""
     from_config = {f.upper() for f in Settings.model_fields}
-    compose_only = {"POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "PGDATA_HOST_PATH"}
+    compose_only = {"IPEDRO_REVISION", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "PGDATA_HOST_PATH"}
     other_readers = {"RADIO_FX_LIVE_URLS"}              # read from os.environ directly
     unknown = set(_keys(commented=True)) - from_config - compose_only - other_readers
     assert not unknown, f"keys in .env.example that nothing reads: {sorted(unknown)}"

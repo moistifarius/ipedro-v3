@@ -14,6 +14,7 @@ from aiogram.filters import Command
 from aiogram.types import BufferedInputFile, Message
 
 from ipedro.bot_messages import track
+from ipedro.duckhunt import battle
 from ipedro.duckhunt.captcha_gen import make_captcha
 from ipedro.duckhunt.captcha_gen import matches as captcha_matches
 from ipedro.duckhunt.debug_toggles import is_on as debug_is_on
@@ -26,7 +27,7 @@ from ipedro.duckhunt.verdicts import parse_verdict
 from ipedro.handlers.common import display_name, get_or_create_chat_config, over_limit
 from ipedro.prompts import (
     DUCK_BEF_CHALLENGE_JUDGE_PROMPT, DUCK_BEF_CHALLENGE_PROMPT,
-    DUCK_BEF_DECIDE_PROMPT, DUCK_STEAL_JUDGE_PROMPT,
+    DUCK_BATTLE_PROMPT,     DUCK_BEF_DECIDE_PROMPT, DUCK_STEAL_JUDGE_PROMPT,
 )
 from ipedro.runtime import Runtime
 from ipedro.user_flags import has_flag
@@ -555,6 +556,76 @@ async def attempt_steal(rt: Runtime, msg: Message, challenge) -> bool:
     return True
 
 
+# ── fighting a battle duck ──────────────────────────────────────────────────
+_MOVE_MAX = 200
+_NEEDS_A_FIGHT = (
+    f"{battle.MARK} This one won't go down like that. Reply to this message "
+    "with your move."
+)
+
+
+async def _fighting_duck(rt: Runtime, chat_id: int):
+    duck = await rt.duckhunt.active_duck(chat_id)
+    return duck if isinstance(getattr(duck, "battle", None), dict) else None
+
+
+async def _is_battle_move(msg: Message, rt: Runtime):
+    """aiogram filter: a text reply to one of this bot's battle messages
+    while a fight is on. Cheap checks first, so chatter costs no query."""
+    parent = msg.reply_to_message
+    text = (msg.text or "").strip()
+    if msg.from_user is None or msg.from_user.is_bot or parent is None:
+        return False
+    if not text or text.startswith("/"):
+        return False
+    if parent.from_user is None or parent.from_user.id != msg.bot.id:
+        return False
+    if battle.MARK not in (parent.text or parent.caption or ""):
+        return False
+    duck = await _fighting_duck(rt, msg.chat.id)
+    return {"duck": duck} if duck else False
+
+
+async def _battle_say(msg: Message, text: str) -> None:
+    sent = await msg.reply(text, disable_notification=True)
+    track(msg.chat.id, sent.message_id, text)
+
+
+async def fight(rt: Runtime, msg: Message, duck) -> None:
+    cfg = await get_or_create_chat_config(rt, msg)
+    user_id = msg.from_user.id
+    if not cfg.duckhunt_enabled or await has_flag(rt.db, msg.chat.id, user_id, "shutup"):
+        return
+    who = display_name(msg.from_user)
+    # Knocked out or too quick: say so before paying for a model call.
+    me = duck.battle["players"].get(str(user_id))
+    if me and me["hp"] <= 0:
+        await _battle_say(msg, "You're down. Somebody else has to finish it.")
+        return
+    if me and time.time() - me["last"] < battle.MOVE_COOLDOWN_SECONDS:
+        await _battle_say(msg, _cooldown_line())
+        return
+    move = " ".join(msg.text.split())[:_MOVE_MAX].replace("<", "(").replace(">", ")")
+    judged = await rt.openai.cheap_completion(
+        DUCK_BATTLE_PROMPT.format(name=who, move=move), max_tokens=150,
+    )
+    mod, hit_line, miss_line = battle.parse_judgement(judged)
+    status, text = await rt.duckhunt.battle_turn(
+        duck_id=duck.id, chat_id=msg.chat.id, user_id=user_id,
+        display_name=who, mod=mod, hit_line=hit_line, miss_line=miss_line,
+    )
+    if status == "turn":
+        await _battle_say(msg, f"{battle.MARK} {text}")
+    elif status == "won":
+        await _battle_say(msg, text)
+    elif status == "down":
+        await _battle_say(msg, "You're down. Somebody else has to finish it.")
+    elif status == "wait":
+        await _battle_say(msg, _cooldown_line())
+    else:
+        await _battle_say(msg, _no_duck_line())
+
+
 _MAX_NAMES_PAGE = 10_000
 _DUCK_NAME_MAX = 60
 
@@ -589,6 +660,7 @@ def build_router(rt: Runtime) -> Router:
             return
         duck = await rt.duckhunt.spawn_duck(
             msg.chat.id, rt.settings.duckhunt_duck_lifetime_seconds,
+            force_battle="battle" in (getattr(msg, "text", None) or "").lower().split()[1:],
         )
         log.info(
             "Manual spawn in chat %s by user %s -> duck_id=%s",
@@ -771,6 +843,13 @@ def build_router(rt: Runtime) -> Router:
                 disable_notification=True,
             )
 
+    async def battle_filter(msg: Message):
+        return await _is_battle_move(msg, rt)
+
+    @r.message(battle_filter)
+    async def battle_move(msg: Message, duck) -> None:
+        await fight(rt, msg, duck)
+
     @r.message(F.text.lower().in_({"bang", "ignore"}))
     async def bang_or_ignore(msg: Message) -> None:
         cfg = await get_or_create_chat_config(rt, msg)
@@ -778,6 +857,10 @@ def build_router(rt: Runtime) -> Router:
             return
         action = msg.text.strip().lower()
         admin_id = msg.from_user.id
+
+        if await _fighting_duck(rt, msg.chat.id):
+            await _battle_say(msg, _NEEDS_A_FIGHT)
+            return
 
         # Pending challenge gate (matches bef): if the user has an
         # outstanding captcha / trivia / recipe challenge, both bang and
@@ -881,6 +964,10 @@ def build_router(rt: Runtime) -> Router:
                 _no_duck_line(),
                 disable_notification=True,
             )
+            return
+
+        if getattr(duck, "is_battle", False):
+            await _battle_say(msg, _NEEDS_A_FIGHT)
             return
 
         # A boss can't be befriended — send the explanation and stop.

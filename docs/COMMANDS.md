@@ -234,6 +234,8 @@ Only Dale is offered it; other bots made with `/newbot` never are.
 ### Duckhunt
 
 - `/duckhunt` — force-spawn a duck (requires duckhunt enabled for this chat).
+  `/duckhunt battle` forces a battle duck.
+- **Battle ducks** (about 1 in 7 spawns): `bang`/`bef`/`ignore` don't work. Reply to a ⚔️ message with your move; a d20 plus a creativity bonus decides it, the duck hits back, and at 0 HP you're out of that fight. The duck leaves if everyone is down or after 10 quiet minutes. Killing blow +3, other damage dealers +1.
 - `/duckstats` — leaderboard for this chat.
 - `/duckfriends` — your roster of ducks you've befriended in this chat.
 - `/ducknames [page]` — every named duck across every chat (100/page,
@@ -316,6 +318,11 @@ saved to his memory: without it he saw only your line and answered whatever was
 nearest in the chat. A reply to a picture or GIF gets its description instead,
 where `vision` is on. Replying to someone else's message and naming him tells him
 what you replied to as well, but his answer is a plain message.
+
+In a group he is also told, by name, whose message he is answering. When
+several people speak at once their lines reach the model run together, and
+without the name he could credit one person's line to another (he once
+answered Luke's line with "…is generous, Matt").
 
 ### "bad bot" / "bad dale"
 Reply to one of the bot's messages with "bad bot" or "bad <any of its

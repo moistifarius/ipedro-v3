@@ -14,6 +14,7 @@ from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message, MessageReactionUpdated
 
+from ipedro import banter
 from ipedro.handlers.common import get_or_create_chat_config
 from ipedro.runtime import Runtime
 
@@ -52,6 +53,13 @@ def build_router(rt: Runtime) -> Router:
             # it isn't the message's own author reacting to themselves
             # through their anonymous-admin identity. Not eligible.
             return
+        if getattr(rt, "dale_social", False) and not event.user.is_bot:
+            laughter = any(getattr(r, "emoji", "") in {"🤣", "😁", "😂"} for r in event.new_reaction)
+            score = _score_set(event.new_reaction) + int(laughter)
+            try:
+                await banter.react(rt, event, max(-1, min(1, score)))
+            except Exception:
+                log.exception("Could not record Dale reaction")
         delta = _score_set(event.new_reaction) - _score_set(event.old_reaction)
         if delta == 0:
             return

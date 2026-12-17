@@ -1,0 +1,28 @@
+name: iPedro tests
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # Match the deployed Debian 13 / FFmpeg 7 stack. Ubuntu's FFmpeg 8
+    # timed out reversing a clip whose soundtrack outlasts the picture.
+    container: python:3.12-slim-trixie
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: disposable
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl ffmpeg procps
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+        env:
+          IPEDRO_TEST_DSN: postgresql://postgres:disposable@postgres:5432/postgres

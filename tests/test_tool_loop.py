@@ -266,7 +266,7 @@ async def test_a_group_reply_offers_only_that_groups_records(monkeypatch):
 
     rt.openai.chat.assert_not_awaited()
     kw = rt.openai.chat_with_tools.await_args.kwargs
-    assert [t["name"] for t in kw["tools"]] == ["check_my_records"]
+    assert [t["name"] for t in kw["tools"]] == ["check_my_records", "look_up_user_id"]
     assert "check_my_records" in captured["capabilities"]
     assert "list_my_chats" not in captured["capabilities"]
 
@@ -283,6 +283,7 @@ async def test_the_owner_dm_reply_offers_the_cross_chat_tools(monkeypatch):
     assert [t["name"] for t in kw["tools"]] == [
         "check_my_records", "list_my_chats", "check_my_health",
         "pass_it_along",        # Dale only; see tests/test_relay.py
+        "look_up_user_id",      # Dale only; the owner alone gets an answer
     ]
     assert "list_my_chats" in captured["capabilities"]
 
@@ -304,6 +305,9 @@ async def test_the_tool_runner_is_bound_to_this_chat(monkeypatch):
 async def test_an_impersonation_turn_gets_no_tools(monkeypatch):
     """That turn is somebody else's voice — 'his records' don't apply."""
     rt, captured = _tool_rt(monkeypatch)
+    rt.chats.get_config.return_value.memory_enabled = True
+    rt.memory.record_message = AsyncMock()
+    monkeypatch.setattr(chat, "maybe_summarize", AsyncMock())
     monkeypatch.setattr(chat, "resolve_impersonation", AsyncMock(
         return_value=(SimpleNamespace(name="Luke"), ["yo", "bro"]),
     ))

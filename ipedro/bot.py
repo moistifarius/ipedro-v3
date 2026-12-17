@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
+from pathlib import Path
 
 from aiogram import Bot, Dispatcher
+from aiogram.methods import GetUpdates
 from aiogram.client.default import DefaultBotProperties
 
 from ipedro.config import Settings, get_settings
@@ -46,6 +48,7 @@ from ipedro.openai_client import OpenAIClient
 from ipedro.monthly_recap import run_monthly_recap_loop
 from ipedro.reminders import run_reminders_loop
 from ipedro.runtime import Runtime
+from ipedro import banter
 from ipedro.sharephoto import run_share_photo_loop
 from ipedro.silenced_chats import load_all as load_silenced_chats
 
@@ -68,12 +71,23 @@ def install_flavor(bot: Bot, settings: Settings) -> None:
         bot.session.middleware(PlainFlavorMiddleware())
 
 
+async def polling_heartbeat(make_request, bot, method):
+    result = await make_request(bot, method)
+    if isinstance(method, GetUpdates):
+        try:
+            Path("/tmp/ipedro-polling").touch()
+        except OSError:
+            log.warning("Cannot update polling heartbeat")
+    return result
+
+
 async def build_runtime(settings: Settings) -> Runtime:
     bot = Bot(
         token=settings.telegram_bot_token,
         default=DefaultBotProperties(parse_mode=None),
     )
     install_flavor(bot, settings)
+    bot.session.middleware(polling_heartbeat)
 
     db = await Database.connect(settings.database_url, max_size=settings.db_pool_max)
     set_db(db)
@@ -151,11 +165,44 @@ async def build_runtime(settings: Settings) -> Runtime:
         command_log=CommandLogRepo(db),
         activity=ActivityLogRepo(db),
         pgvector_available=pgvector_available,
+        dale_social=identity_from_settings(settings).dale_flavor,
     )
+
+
+def from_another_bot(message) -> bool:
+    """A message another bot sent, as Telegram delivered it to this one.
+
+    Telegram now hands bots each other's group messages. Those must not
+    reach the handlers: the chat path would answer them as if a person had
+    spoken, with none of the hub's loop rules (depth cap, one bot-to-bot
+    reply per chat per window), and two bots replying to each other's
+    replies looped without end (2026-11-12, Dale and a persona bot, a
+    reply every few seconds until one was stopped). Bots hear each other
+    through the hub (ipedro/hub.py) only.
+
+    Not an anonymous group admin or a channel posting in the group:
+    Telegram fills `from_user` with a placeholder bot for those, and
+    `sender_chat` is what tells them apart."""
+    sender = getattr(message, "from_user", None)
+    return (
+        sender is not None
+        and bool(getattr(sender, "is_bot", False))
+        and getattr(message, "sender_chat", None) is None
+    )
+
+
+async def _drop_other_bots(handler, event, data):
+    if from_another_bot(event):
+        return None
+    return await handler(event, data)
 
 
 def build_dispatcher(rt: Runtime) -> Dispatcher:
     dp = Dispatcher()
+
+    # Before every router: another bot's message is the hub's to handle.
+    dp.message.outer_middleware(_drop_other_bots)
+    dp.edited_message.outer_middleware(_drop_other_bots)
 
     # Last-resort error handler: an unhandled handler exception otherwise
     # means the user's message silently gets no reply and no trace of why.
@@ -194,7 +241,7 @@ def build_dispatcher(rt: Runtime) -> Dispatcher:
 async def run() -> None:
     settings = get_settings()
     configure_logging(settings.log_level)
-    log.info("Starting iDude — the Dude abides.")
+    log.info("Starting iPedro v4.")
     rt = await build_runtime(settings)
     dp = build_dispatcher(rt)
 
@@ -245,10 +292,14 @@ async def run() -> None:
     )
 
     background_tasks = (
+        asyncio.create_task(rt.memory.run_indexer(stop), name="message-indexer"),
         spawner_task, share_photo_task, reminders_task,
         celebrations_task, comic_task, ambient_task,
         monthly_recap_task, hub_task, housekeeping_task,
     )
+
+    if rt.dale_social:
+        background_tasks += (asyncio.create_task(banter.run(rt, stop), name="dale-notebook"),)
 
     # A background loop dying is a silently-missing feature until restart —
     # make sure it at least screams in the log.

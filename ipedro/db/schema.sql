@@ -405,8 +405,7 @@ CREATE INDEX IF NOT EXISTS karma_chat_score_idx
 
 -- Anonymous confessions ----------------------------------------------------
 -- chat_id is intentionally nullable — confessions live in a global pool
--- and can surface in any chat. submitted_by is stored for audit but never
--- displayed.
+-- and can surface in opted-in groups. New submissions omit the legacy sender field.
 CREATE TABLE IF NOT EXISTS confessions (
     id           BIGSERIAL PRIMARY KEY,
     submitted_by BIGINT,
@@ -692,3 +691,50 @@ CREATE TABLE IF NOT EXISTS media_library (
 );
 CREATE INDEX IF NOT EXISTS media_library_chat_idx
     ON media_library (chat_id, created_at DESC);
+
+-- Dale's private notes are tied to the original turn. A conversation wipe
+-- removes notes, feedback and pacing state with the underlying messages.
+ALTER TABLE chat_config ADD COLUMN IF NOT EXISTS banter_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE chat_config ADD COLUMN IF NOT EXISTS confessions_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS index_after TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS pending_index ON messages(index_after) WHERE index_after IS NOT NULL;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS dale_mode TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS dale_engaged BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS dale_rejected BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE INDEX IF NOT EXISTS dale_turns_idx ON messages(chat_id, id DESC) WHERE dale_mode IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS dale_reactions (
+    turn_id BIGINT REFERENCES messages(id) ON DELETE CASCADE,
+    actor_id BIGINT NOT NULL,
+    score SMALLINT NOT NULL,
+    changed_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY(turn_id, actor_id)
+);
+
+CREATE TABLE IF NOT EXISTS dale_notes (
+    id BIGSERIAL PRIMARY KEY,
+    chat_id BIGINT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
+    source_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    subject BIGINT NOT NULL,
+    topic TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    confidence SMALLINT NOT NULL,
+    learned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    due_at TIMESTAMPTZ,
+    closed_at TIMESTAMPTZ,
+    UNIQUE(chat_id, kind, subject, topic)
+);
+CREATE INDEX IF NOT EXISTS dale_notes_recent ON dale_notes(chat_id, learned_at DESC);
+CREATE TABLE IF NOT EXISTS dale_state (
+    chat_id BIGINT PRIMARY KEY REFERENCES chats(chat_id) ON DELETE CASCADE,
+    through_id BIGINT REFERENCES messages(id) ON DELETE CASCADE,
+    last_check TIMESTAMPTZ,
+    last_post TIMESTAMPTZ,
+    last_followup TIMESTAMPTZ,
+    last_trigger BIGINT
+);
+
+-- A duck that has to be fought (see ipedro/duckhunt/battle.py). NULL: a normal duck.
+ALTER TABLE duck_events
+    ADD COLUMN IF NOT EXISTS battle JSONB;

@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import math
 import random
+import time
+import weakref
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ipedro.db.pool import Database
+from ipedro.duckhunt import battle
 from ipedro.duckhunt.scoring import (
     ActionOutcome, bang_outcome, base_points, bef_dice_passes,
     bef_refusal_outcome, bef_success_outcome, boss_required_hits,
@@ -28,11 +33,15 @@ class ActiveDuck:
     expires_at: datetime
     boss_required_hits: int | None = None
     boss_current_hits: int = 0
+    battle: dict | None = None      # a D&D-style fight; see duckhunt/battle.py
 
     @property
     def is_boss(self) -> bool:
         return self.boss_required_hits is not None
 
+    @property
+    def is_battle(self) -> bool:
+        return isinstance(self.battle, dict)
 
 @dataclass
 class PendingBefChallenge:
@@ -57,6 +66,23 @@ class StealResult:
     duck: ActiveDuck | None = None
 
 
+def _battle_of(row) -> dict | None:
+    raw = row.get("battle")
+    return json.loads(raw) if isinstance(raw, str) else raw
+
+
+_battle_locks: "weakref.WeakValueDictionary[int, asyncio.Lock]" = (
+    weakref.WeakValueDictionary()
+)
+
+
+def _battle_lock(duck_id: int) -> asyncio.Lock:
+    lock = _battle_locks.get(duck_id)
+    if lock is None:
+        lock = _battle_locks[duck_id] = asyncio.Lock()
+    return lock
+
+
 def _row_to_active_duck(row) -> ActiveDuck:
     return ActiveDuck(
         id=row["id"], chat_id=row["chat_id"], rarity=row["rarity"],
@@ -67,6 +93,7 @@ def _row_to_active_duck(row) -> ActiveDuck:
             row.get("boss_current_hits", 0) if isinstance(row, dict)
             else (row["boss_current_hits"] or 0)
         ),
+        battle=_battle_of(row),
     )
 
 
@@ -78,7 +105,7 @@ class DuckhuntService:
     async def active_duck(self, chat_id: int) -> ActiveDuck | None:
         row = await self.db.fetchrow(
             "SELECT id, chat_id, rarity, spawned_at, expires_at, "
-            "       boss_required_hits, boss_current_hits "
+            "       boss_required_hits, boss_current_hits, battle "
             "  FROM duck_events "
             " WHERE chat_id = $1 AND resolved = FALSE "
             "   AND expires_at > NOW() "
@@ -90,21 +117,31 @@ class DuckhuntService:
     async def spawn_duck(
         self, chat_id: int, lifetime_seconds: int,
         rng: random.Random | None = None,
+        force_battle: bool = False,
     ) -> ActiveDuck:
         # Clear out any already-expired duck first (idempotency).
         await self.expire_old_ducks(chat_id)
         on_holiday = current_holiday() is not None
         rarity = roll_rarity(rng, on_holiday=on_holiday)
         is_boss = roll_is_boss(rng)
+        if force_battle:
+            is_boss = False
         required_hits = boss_required_hits() if is_boss else None
+        r = rng if rng is not None else random
+        fight = None
+        if not is_boss and (
+            force_battle or r.random() < battle.BATTLE_SPAWN_CHANCE
+        ):
+            fight = battle.new_state(rng)
         expires = datetime.now(timezone.utc) + timedelta(seconds=lifetime_seconds)
         row = await self.db.fetchrow(
             "INSERT INTO duck_events (chat_id, rarity, expires_at, "
-            "                         boss_required_hits) "
-            "VALUES ($1, $2, $3, $4) "
+            "                         boss_required_hits, battle) "
+            "VALUES ($1, $2, $3, $4, $5::jsonb) "
             "RETURNING id, chat_id, rarity, spawned_at, expires_at, "
-            "          boss_required_hits, boss_current_hits",
+            "          boss_required_hits, boss_current_hits, battle",
             chat_id, rarity, expires, required_hits,
+            json.dumps(fight) if fight else None,
         )
         assert row is not None
         log.info(
@@ -155,9 +192,18 @@ class DuckhuntService:
         the spawner can announce departures if it likes.
         """
         r = rng if rng is not None else random
+        # A duck nobody has swung at wanders off like any other. One being
+        # fought stays put until the fight has gone quiet, then always leaves.
         rows = await self.db.fetch(
-            "SELECT id, chat_id FROM duck_events "
-            " WHERE resolved = FALSE AND expires_at > NOW()"
+            "SELECT id, chat_id, "
+            "  COALESCE(battle->'players' <> '{}'::jsonb, FALSE) AS fought "
+            "  FROM duck_events "
+            " WHERE resolved = FALSE AND expires_at > NOW() "
+            "   AND (battle IS NULL OR battle->'players' = '{}'::jsonb "
+            "        OR NOT EXISTS (SELECT 1 FROM jsonb_each(battle->'players') p "
+            "             WHERE (p.value->>'last')::float8 "
+            "                   > EXTRACT(EPOCH FROM NOW()) - $1))",
+            float(battle.QUIET_SECONDS),
         )
         departed: list[int] = []
         # P(leave during tick) = 1 - 0.5^(tick / half_life)
@@ -165,7 +211,7 @@ class DuckhuntService:
             return departed
         p_leave = 1.0 - math.pow(0.5, tick_seconds / half_life_seconds)
         for row in rows:
-            if r.random() <= p_leave:
+            if row.get("fought") or r.random() <= p_leave:
                 await self.db.execute(
                     "UPDATE duck_events SET resolved = TRUE, "
                     " resolved_action = 'departed', resolved_at = NOW() "
@@ -498,6 +544,78 @@ class DuckhuntService:
 
         return outcome, duck
 
+    # ------------------------------------------------------------ battles
+    async def battle_turn(
+        self, *, duck_id: int, chat_id: int, user_id: int, display_name: str,
+        mod: int = 0, hit_line: str = "", miss_line: str = "",
+        rng: random.Random | None = None,
+    ) -> tuple[str, str]:
+        """One move against a battle duck. Returns (status, text): "turn",
+        "won", "down" (this player is knocked out), "wait" or "gone"."""
+        async with _battle_lock(duck_id):
+            duck = await self.active_duck(chat_id)
+            if duck is None or duck.id != duck_id or not duck.is_battle:
+                return "gone", ""
+            state = duck.battle
+            me = battle.player(state, user_id, display_name)
+            if me["hp"] <= 0:
+                return "down", ""
+            now = time.time()
+            if now - me["last"] < battle.MOVE_COOLDOWN_SECONDS:
+                return "wait", ""
+            me["last"] = now
+            turn = battle.take_turn(
+                state, user_id, display_name, mod=mod, hit_line=hit_line,
+                miss_line=miss_line, rng=rng,
+            )
+            await self.db.execute(
+                "UPDATE duck_events SET battle = $1::jsonb "
+                " WHERE id = $2 AND resolved = FALSE",
+                json.dumps(state), duck_id,
+            )
+            if turn.knocked_out:
+                await self._bump_stats(
+                    chat_id, user_id, display_name, "boss_hit",
+                    ActionOutcome(False, 0, -10_000, "", False),
+                )
+            if not turn.duck_died and all(
+                p["hp"] <= 0 for p in state["players"].values()
+            ):
+                await self.db.execute(
+                    "UPDATE duck_events SET resolved = TRUE, "
+                    " resolved_action = 'departed', resolved_at = NOW() "
+                    " WHERE id = $1 AND resolved = FALSE",
+                    duck_id,
+                )
+                turn.lines.append(
+                    "🦆 Nobody's left standing. The duck wins and flies off."
+                )
+                return "won", "\n".join(turn.lines)
+            if not turn.duck_died:
+                return "turn", "\n".join(turn.lines)
+            if not await self._resolve(
+                duck_id, user_id, "bang", battle.KILL_POINTS,
+            ):
+                return "gone", ""
+            await self._bump_stats(
+                chat_id, user_id, display_name, "bang",
+                ActionOutcome(True, battle.KILL_POINTS, 1, "", True),
+            )
+            helpers = []
+            for uid, p in state["players"].items():
+                if int(uid) != user_id and p["dealt"] > 0:
+                    await self._bump_stats(
+                        chat_id, int(uid), p["name"], "boss_hit",
+                        ActionOutcome(True, battle.ASSIST_POINTS, 0, "", False),
+                    )
+                    helpers.append(p["name"])
+            turn.lines.append(
+                f"🏆 The duck is dead. {display_name} +{battle.KILL_POINTS}"
+                + (f"; assists +{battle.ASSIST_POINTS}: {', '.join(helpers)}"
+                   if helpers else "")
+            )
+            return "won", "\n".join(turn.lines)
+
     # ------------------------------------------------------------ stats / roster
     async def leaderboard(self, chat_id: int, limit: int = 10) -> list[dict[str, Any]]:
         rows = await self.db.fetch(
@@ -637,7 +755,8 @@ class DuckhuntService:
         if challenge.duck_id is None:
             return None
         duck = await self.active_duck(challenge.chat_id)
-        if duck is None or duck.is_boss or duck.id != challenge.duck_id:
+        if (duck is None or duck.is_boss or duck.is_battle
+                or duck.id != challenge.duck_id):
             return None
         return duck
 

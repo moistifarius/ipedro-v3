@@ -1,4 +1,4 @@
-# iPedro V2 container
+# iPedro V4 container
 FROM python:3.12-slim AS base
 
 ENV PYTHONUNBUFFERED=1 \
@@ -24,6 +24,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 # gate in openai_client.py. Baking it removes the runtime fetch entirely.
 RUN python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 
+ARG REVISION=local
+LABEL org.opencontainers.image.revision=$REVISION
 COPY ipedro ./ipedro
 COPY scripts ./scripts
 

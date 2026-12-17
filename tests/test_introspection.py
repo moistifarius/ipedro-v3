@@ -223,3 +223,85 @@ def test_the_thinking_off_mitigation_never_names_the_tags():
     brief = capability_brief(check_records=True, all_chats=True)
     assert "internal or system XML tags" in brief
     assert "<thinking" not in brief and "thinking>" not in brief
+
+
+# ── look_up_user_id ──────────────────────────────────────────────────────────
+
+def _lookup_rt(users):
+    rt = _rt()
+    rt.db.fetch = AsyncMock(return_value=users)
+    rt.settings.owner_id = OWNER
+    return rt
+
+
+_LUKE = {"user_id": 111222333, "username": "lukey", "first_name": "Luke", "last_name": "Z"}
+
+
+def test_the_lookup_is_offered_only_when_asked_for_and_changes_nothing_else():
+    for owner_dm in (False, True):
+        base = json.dumps(introspection.tools_for(owner_dm=owner_dm))
+        assert json.dumps(introspection.tools_for(owner_dm=owner_dm, lookup_on=False)) == base
+        on = introspection.tools_for(owner_dm=owner_dm, lookup_on=True)
+        assert on[-1]["name"] == "look_up_user_id"
+        assert json.dumps(on[:-1]) == base
+        assert "look_up_user_id" not in introspection.tool_names(owner_dm=owner_dm)
+        assert "look_up_user_id" in introspection.tool_names(owner_dm=owner_dm, lookup_on=True)
+
+
+@pytest.mark.asyncio
+async def test_the_owner_gets_the_id():
+    rt = _lookup_rt([_LUKE])
+    text, is_error = await introspection.run_tool(
+        rt, chat_id=GROUP, owner_dm=False, name="look_up_user_id",
+        args={"name": "luke"}, speaker_id=OWNER, lookup_on=True,
+    )
+    assert is_error is False
+    assert "111222333" in text and "Luke Z" in text and "@lukey" in text
+    sql, pat, scoped_chat = rt.db.fetch.await_args.args
+    assert pat == "%luke%" and scoped_chat == GROUP and "messages" in sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("speaker", [None, 999, -OWNER])
+async def test_anyone_else_is_refused_without_a_query(speaker):
+    rt = _lookup_rt([_LUKE])
+    text, is_error = await introspection.run_tool(
+        rt, chat_id=GROUP, owner_dm=False, name="look_up_user_id",
+        args={"name": "luke"}, speaker_id=speaker, lookup_on=True,
+    )
+    assert is_error is True and "111222333" not in text
+    rt.db.fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_not_offered_means_not_callable_even_for_the_owner():
+    rt = _lookup_rt([_LUKE])
+    _, is_error = await introspection.run_tool(
+        rt, chat_id=GROUP, owner_dm=False, name="look_up_user_id",
+        args={"name": "luke"}, speaker_id=OWNER,
+    )
+    assert is_error is True
+    rt.db.fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_owner_dm_searches_everyone_and_wildcards_are_literal():
+    rt = _lookup_rt([])
+    text, is_error = await introspection.run_tool(
+        rt, chat_id=OWNER, owner_dm=True, name="look_up_user_id",
+        args={"name": "@l%_k"}, speaker_id=OWNER, lookup_on=True,
+    )
+    assert is_error is False and "Nobody" in text
+    sql, pat = rt.db.fetch.await_args.args
+    assert pat == "%l\\%\\_k%" and "messages" not in sql
+
+
+@pytest.mark.asyncio
+async def test_an_empty_name_is_an_error():
+    rt = _lookup_rt([])
+    _, is_error = await introspection.run_tool(
+        rt, chat_id=GROUP, owner_dm=False, name="look_up_user_id",
+        args={"name": "  @ "}, speaker_id=OWNER, lookup_on=True,
+    )
+    assert is_error is True
+    rt.db.fetch.assert_not_awaited()
