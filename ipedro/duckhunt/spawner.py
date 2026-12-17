@@ -28,6 +28,7 @@ from aiogram import Bot
 from ipedro.bot_messages import track
 from ipedro.config import Settings
 from ipedro.db.pool import Database
+from ipedro.duckhunt import battle
 from ipedro.duckhunt.scoring import current_holiday
 from ipedro.duckhunt.service import ActiveDuck, DuckhuntService
 from ipedro.openai_client import OpenAIClient
@@ -98,6 +99,7 @@ def _looks_like_a_duck(body: str) -> bool:
 async def build_quack_message(
     openai: OpenAIClient, *,
     is_boss: bool = False, holiday: tuple[str, str] | None = None,
+    fight: dict | None = None,
 ) -> str:
     msg = await openai.cheap_completion(DUCK_QUACK_PROMPT, max_tokens=120)
     body = (msg or "").strip()
@@ -108,6 +110,8 @@ async def build_quack_message(
         extra.append(f"\n[{holiday[0]} duck — {holiday[1]}]")
     if is_boss:
         extra.append("\n👹 this one is BIG. one person can't take it alone.")
+    if fight:
+        extra.append(battle.announcement(fight))
     return f"{body}{''.join(extra)}" if extra else body
 
 
@@ -117,6 +121,7 @@ async def build_quack_message_for(
     return await build_quack_message(
         openai,
         is_boss=duck.is_boss, holiday=current_holiday(),
+        fight=duck.battle,
     )
 
 

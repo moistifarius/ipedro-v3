@@ -734,3 +734,7 @@ CREATE TABLE IF NOT EXISTS dale_state (
     last_followup TIMESTAMPTZ,
     last_trigger BIGINT
 );
+
+-- A duck that has to be fought (see ipedro/duckhunt/battle.py). NULL: a normal duck.
+ALTER TABLE duck_events
+    ADD COLUMN IF NOT EXISTS battle JSONB;
