@@ -235,7 +235,7 @@ Only Dale is offered it; other bots made with `/newbot` never are.
 
 - `/duckhunt` — force-spawn a duck (requires duckhunt enabled for this chat).
   `/duckhunt battle` forces a battle duck.
-- **Battle ducks** (about 1 in 7 spawns): `bang`/`bef`/`ignore` don't work. Reply to a ⚔️ message with your move; a d20 plus a creativity bonus decides it, the duck hits back, and at 0 HP you're out of that fight. Killing blow +3, other damage dealers +1.
+- **Battle ducks** (about 1 in 7 spawns): `bang`/`bef`/`ignore` don't work. Reply to a ⚔️ message with your move; a d20 plus a creativity bonus decides it, the duck hits back, and at 0 HP you're out of that fight. The duck leaves if everyone is down or after 10 quiet minutes. Killing blow +3, other damage dealers +1.
 - `/duckstats` — leaderboard for this chat.
 - `/duckfriends` — your roster of ducks you've befriended in this chat.
 - `/ducknames [page]` — every named duck across every chat (100/page,

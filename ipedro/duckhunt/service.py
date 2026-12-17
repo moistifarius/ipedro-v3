@@ -192,11 +192,18 @@ class DuckhuntService:
         the spawner can announce departures if it likes.
         """
         r = rng if rng is not None else random
+        # A duck nobody has swung at wanders off like any other. One being
+        # fought stays put until the fight has gone quiet, then always leaves.
         rows = await self.db.fetch(
-            "SELECT id, chat_id FROM duck_events "
+            "SELECT id, chat_id, "
+            "  COALESCE(battle->'players' <> '{}'::jsonb, FALSE) AS fought "
+            "  FROM duck_events "
             " WHERE resolved = FALSE AND expires_at > NOW() "
-            # A duck somebody is fighting doesn't wander off mid-swing.
-            "   AND (battle IS NULL OR battle->'players' = '{}'::jsonb)"
+            "   AND (battle IS NULL OR battle->'players' = '{}'::jsonb "
+            "        OR NOT EXISTS (SELECT 1 FROM jsonb_each(battle->'players') p "
+            "             WHERE (p.value->>'last')::float8 "
+            "                   > EXTRACT(EPOCH FROM NOW()) - $1))",
+            float(battle.QUIET_SECONDS),
         )
         departed: list[int] = []
         # P(leave during tick) = 1 - 0.5^(tick / half_life)
@@ -204,7 +211,7 @@ class DuckhuntService:
             return departed
         p_leave = 1.0 - math.pow(0.5, tick_seconds / half_life_seconds)
         for row in rows:
-            if r.random() <= p_leave:
+            if row.get("fought") or r.random() <= p_leave:
                 await self.db.execute(
                     "UPDATE duck_events SET resolved = TRUE, "
                     " resolved_action = 'departed', resolved_at = NOW() "
@@ -571,6 +578,19 @@ class DuckhuntService:
                     chat_id, user_id, display_name, "boss_hit",
                     ActionOutcome(False, 0, -10_000, "", False),
                 )
+            if not turn.duck_died and all(
+                p["hp"] <= 0 for p in state["players"].values()
+            ):
+                await self.db.execute(
+                    "UPDATE duck_events SET resolved = TRUE, "
+                    " resolved_action = 'departed', resolved_at = NOW() "
+                    " WHERE id = $1 AND resolved = FALSE",
+                    duck_id,
+                )
+                turn.lines.append(
+                    "🦆 Nobody's left standing. The duck wins and flies off."
+                )
+                return "won", "\n".join(turn.lines)
             if not turn.duck_died:
                 return "turn", "\n".join(turn.lines)
             if not await self._resolve(

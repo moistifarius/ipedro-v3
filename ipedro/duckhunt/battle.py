@@ -24,6 +24,7 @@ PLAYER_HP = 10
 PLAYER_AC = 11
 MOD_MIN, MOD_MAX = -2, 5
 MOVE_COOLDOWN_SECONDS = 8
+QUIET_SECONDS = 10 * 60      # a fight nobody has touched this long is over
 KILL_POINTS = 3
 ASSIST_POINTS = 1
 

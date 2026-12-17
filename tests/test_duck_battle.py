@@ -92,3 +92,22 @@ async def test_down_players_and_stale_ducks_change_nothing():
     assert (await _turn(svc))[0] == "down"
     assert (await _turn(svc, duck_id=8))[0] == "gone"
     db.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_duck_leaves_when_the_last_fighter_goes_down():
+    svc, db = _service({"hp": 9, "max_hp": 9, "players": {
+        "1": {"name": "Luke", "hp": 1, "dealt": 0, "last": 0}}})
+    status, text = await _turn(svc, rng=_Dice(2, 15, 3))
+    assert status == "won" and "flies off" in text
+    assert any("'departed'" in c.args[0] for c in db.execute.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_a_quiet_fight_leaves_without_a_dice_roll():
+    db = SimpleNamespace(
+        fetch=AsyncMock(return_value=[{"id": 7, "chat_id": -1, "fought": True}]),
+        execute=AsyncMock(return_value="UPDATE 1"),
+    )
+    never = SimpleNamespace(random=lambda: 1.0)
+    assert await DuckhuntService(db).probabilistically_depart(60, 3600, rng=never) == [-1]
